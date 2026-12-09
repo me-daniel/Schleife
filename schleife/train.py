@@ -121,6 +121,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", choices=PRESETS, required=True)
     ap.add_argument("--inject", action="store_true")
+    ap.add_argument("--ctx", type=int, default=256)
     ap.add_argument("--seed", type=int, default=17)
     ap.add_argument("--out", required=True)
     ap.add_argument("--data", default="data")
@@ -145,7 +146,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     device = pick_device(args.device)
     meta = json.loads((Path(args.data) / "meta.json").read_text())
-    cfg = Config(vocab=meta["vocab"], inject=args.inject, **PRESETS[args.model])
+    cfg = Config(vocab=meta["vocab"], ctx=args.ctx, inject=args.inject, **PRESETS[args.model])
 
     torch.manual_seed(args.seed)
     model = Model(cfg).to(device)

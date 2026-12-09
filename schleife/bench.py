@@ -26,11 +26,10 @@ def peak_mib(device):
     return float("nan")
 
 
-def bench(name, dtype, device, micro, accum, warmup, max_steps, max_seconds):
+def bench(name, dtype, device, ctx, micro, accum, warmup, max_steps, max_seconds):
     torch.manual_seed(0)
-    model = Model(Config(**PRESETS[name])).to(device)
+    model = Model(Config(ctx=ctx, **PRESETS[name])).to(device)
     opt = make_optimizer(model, 3e-4, 0.1)
-    ctx = model.cfg.ctx
     autocast = (
         torch.autocast(device.type, dtype=torch.bfloat16) if dtype == "bf16" else nullcontext()
     )
@@ -59,6 +58,7 @@ def bench(name, dtype, device, micro, accum, warmup, max_steps, max_seconds):
         "model": name,
         "dtype": dtype,
         "params": model.n_params(),
+        "ctx": ctx,
         "micro": micro,
         "accum": accum,
         "steps": steps,
@@ -72,6 +72,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", nargs="+", default=list(PRESETS))
     ap.add_argument("--dtypes", nargs="+", default=["fp32", "bf16"])
+    ap.add_argument("--ctx", type=int, default=256)
     ap.add_argument("--micro", type=int, default=8)
     ap.add_argument("--accum", type=int, default=4)
     ap.add_argument("--warmup", type=int, default=10)
@@ -87,7 +88,15 @@ def main():
     for dtype in args.dtypes:
         for name in args.models:
             r = bench(
-                name, dtype, device, args.micro, args.accum, args.warmup, args.steps, args.seconds
+                name,
+                dtype,
+                device,
+                args.ctx,
+                args.micro,
+                args.accum,
+                args.warmup,
+                args.steps,
+                args.seconds,
             )
             r |= info
             print(
