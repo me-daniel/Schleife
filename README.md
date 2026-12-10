@@ -13,7 +13,7 @@ A looped model stores 4 transformer blocks and runs them 3 times (ABCD ABCD ABCD
 
 Looped vs deep is the price of sharing weights at the same compute. Looped vs shallow is what the extra passes buy at the same size. Thin is the obvious alternative use of the same parameter budget: more depth, no sharing.
 
-Everything else is the same: width 384, 6 heads, SwiGLU, RoPE, RMSNorm, tied embeddings, context 256, a 4096-token BPE trained on TinyStories, AdamW. Runs with the same seed see the same batches in the same order.
+Everything else is the same (apart from thin's width): width 384, 6 heads, SwiGLU, RoPE, RMSNorm, tied embeddings, context 256, a 4096-token BPE trained on TinyStories, AdamW. Runs with the same seed see the same batches in the same order.
 
 Status: code, tests and the learning-rate sweep done; Stage 1 not run yet.
 
