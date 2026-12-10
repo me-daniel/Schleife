@@ -15,7 +15,20 @@ Looped vs deep is the price of sharing weights at the same compute. Looped vs sh
 
 Everything else is the same: width 384, 6 heads, SwiGLU, RoPE, RMSNorm, tied embeddings, context 256, a 4096-token BPE trained on TinyStories, AdamW. Runs with the same seed see the same batches in the same order.
 
-Status: code and tests done, nothing trained yet.
+Status: code, tests and the learning-rate sweep done; Stage 1 not run yet.
+
+## Learning rate
+
+Each model gets the learning rate that was best in a short sweep (1,024 updates, 8.4M tokens, seed 17, bf16). Dev loss in nats per token:
+
+| model   | 3e-4  | 6e-4  | 1.2e-3    | 2.4e-3    | 4.8e-3 |
+|---------|------:|------:|----------:|----------:|-------:|
+| deep    | 2.486 | 2.300 | **2.221** | 2.263     | 3.158  |
+| shallow | 2.609 | 2.372 | 2.250     | **2.231** | 2.520  |
+| looped  | 2.575 | 2.365 | 2.258     | **2.245** | 2.829  |
+| thin    | 2.769 | 2.495 | 2.345     | **2.301** | 2.664  |
+
+Stage 1 (`scripts/stage1.sh`) then trains every model for 12,288 updates (about 100M tokens) with three seeds.
 
 ## Setup
 
