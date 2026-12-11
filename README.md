@@ -15,7 +15,7 @@ Looped vs deep is the price of sharing weights at the same compute. Looped vs sh
 
 Everything else is the same (apart from thin's width): width 384, 6 heads, SwiGLU, RoPE, RMSNorm, tied embeddings, context 256, a 4096-token BPE trained on TinyStories, AdamW. Runs with the same seed see the same batches in the same order.
 
-Status: code, tests and the learning-rate sweep done; Stage 1 not run yet.
+Status: Stage 1 done (results below); Stage 2 not started.
 
 ## Learning rate
 
@@ -29,6 +29,33 @@ Each model gets the learning rate that was best in a short sweep (1,024 updates,
 | thin    | 2.769 | 2.495 | 2.345     | **2.301** | 2.664  |
 
 Stage 1 (`scripts/stage1.sh`) then trains every model for 12,288 updates (about 100M tokens) with three seeds.
+
+## Stage 1 results
+
+Test set: the 21,990 stories of the official validation split (4.9M tokens), each scored on its own, starting after an end-of-story token. Nats per token:
+
+| model   | params | seed 17 | seed 29 | seed 43 | decode ms/token |
+|---------|-------:|--------:|--------:|--------:|----------------:|
+| deep    | 22.8M  | 1.4811  | 1.4847  | 1.4840  | 2.58            |
+| looped  | 8.65M  | 1.5431  | 1.5491  | 1.5426  | 2.72            |
+| thin    | 8.92M  | 1.5787  | 1.5843  | 1.5796  | 2.21            |
+| shallow | 8.65M  | 1.5982  | 1.5990  | 1.5955  | 0.89            |
+
+The looped model beats both models of its size on every seed, by 0.050 to 0.055 over shallow and 0.035 to 0.037 over thin. Deep, with 2.6 times the parameters, is 0.059 to 0.064 ahead of it. Within one seed a bootstrap over stories gives these gaps an interval of about ±0.0007, smaller than the spread between seeds, so the spread between seeds is the error bar that matters.
+
+Sharing weights does not make the model faster. Decode time follows the number of blocks applied, not the parameter count: the looped model is as slow as deep. Timings are batch 1 on an Apple M5 Pro (MPS), one cached step after a 128-token prefill, median of 5 repeats, taken while other jobs kept the CPU busy.
+
+The looped model was trained with 3 passes. Run with a different number at test time (seed 17 decode times):
+
+| passes | seed 17 | seed 29 | seed 43 | decode ms/token |
+|-------:|--------:|--------:|--------:|----------------:|
+| 1      | 2.8064  | 3.0298  | 3.0616  | 0.89            |
+| 2      | 1.6987  | 1.7050  | 1.7280  | 1.71            |
+| 3      | 1.5431  | 1.5491  | 1.5426  | 2.72            |
+| 4      | 1.5908  | 1.6002  | 1.5956  | 4.15            |
+| 6      | 1.8452  | 1.8530  | 1.8489  | 6.16            |
+
+A fourth pass already makes it worse. Trained this way, the loop is a fixed-depth network that happens to reuse its weights; it cannot spend more compute for a better answer. Whether training with a varying number of passes changes that is the next stage.
 
 ## Setup
 
@@ -46,6 +73,14 @@ uv run python -m schleife.bench       # tokens/s and memory for each model on th
 ```
 
 A run resumes from `runs/<name>/ckpt.pt` if it exists. Logs go to `runs/<name>/log.jsonl`.
+
+## Evaluate
+
+```sh
+sh scripts/eval1.sh score             # per-story test NLL for every Stage 1 run (CPU)
+sh scripts/eval1.sh latency           # prefill and decode timings (wants a quiet GPU)
+uv run python scripts/stage1_table.py # the tables above
+```
 
 ## Notes
 
