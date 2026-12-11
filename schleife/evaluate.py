@@ -4,7 +4,8 @@
 
 Every story is scored on its own, starting after an <|eos|> token, in
 non-overlapping windows of ctx tokens. Per-story NLL sums are saved, so two
-models can be compared story by story.
+models can be compared story by story. Pass counts already scored are skipped
+(not with --limit, which saves nothing).
 """
 
 import argparse
@@ -109,10 +110,13 @@ def main():
     ap.add_argument("--split", default="test")
     ap.add_argument("--data", default="data")
     ap.add_argument("--limit", type=int, help="only the first N stories")
-    ap.add_argument("--latency", action="store_true")
+    ap.add_argument("--latency", action="store_true", help="only time prefill and decode")
+    ap.add_argument("--threads", type=int, help="CPU threads")
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
 
+    if args.threads:
+        torch.set_num_threads(args.threads)
     device = pick_device(args.device)
     model, run = load(args.run, device)
     cfg = model.cfg
@@ -122,18 +126,30 @@ def main():
     out = Path(args.run) / "eval"
     out.mkdir(exist_ok=True)
 
-    results = []
+    if args.latency:
+        # Latency only, on its own so it can get a quiet GPU while scoring runs elsewhere.
+        results = []
+        for passes in args.passes or [cfg.n_passes]:
+            prefill_ms, decode_ms = latency(model, device, passes)
+            r = {"passes": passes, "device": str(device), "prefill_ms": prefill_ms}
+            results.append(r | {"decode_ms": decode_ms})
+            print(json.dumps(results[-1]))
+        (out / "latency.json").write_text(json.dumps(results, indent=2) + "\n")
+        return
+
     for passes in args.passes or [cfg.n_passes]:
+        path = out / f"{args.split}-p{passes}.json"
+        if path.exists() and not args.limit:
+            continue
         nll, cnt = score(model, tokens, starts, meta["eos_id"], passes, device, limit=args.limit)
-        np.savez(out / f"{args.split}-p{passes}.npz", nll=nll, cnt=cnt)
+        if not args.limit:
+            np.savez(out / f"{args.split}-p{passes}.npz", nll=nll, cnt=cnt)
         weights, kv = sizes(cfg, model.n_params(), passes)
         r = {"split": args.split, "passes": passes, "nats": nll.sum() / cnt.sum()}
         r |= {"stories": len(nll), "tokens": int(cnt.sum()), "weight_mib": weights, "kv_mib": kv}
-        if args.latency:
-            r["prefill_ms"], r["decode_ms"] = latency(model, device, passes)
         print(json.dumps(r))
-        results.append(r)
-    (out / f"{args.split}.json").write_text(json.dumps(results, indent=2) + "\n")
+        if not args.limit:
+            path.write_text(json.dumps(r, indent=2) + "\n")
 
 
 if __name__ == "__main__":
