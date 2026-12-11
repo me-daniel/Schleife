@@ -21,7 +21,7 @@ class Config:
     ctx: int = 256
     n_blocks: int = 12
     n_passes: int = 1
-    inject: bool = False  # add the token embedding back in before every pass
+    inject: bool = False  # mix the token embedding back in before every pass after the first
     rope_base: float = 10000.0
     eps: float = 1e-6
 
@@ -36,6 +36,9 @@ PRESETS = {
     "shallow": dict(n_blocks=4, n_passes=1),
     # same depth as deep, about the same parameter count as looped, no sharing
     "thin": dict(n_blocks=12, n_passes=1, dim=256, n_heads=4, ffn=512),
+    # the adapter adds 2 x 384 x 384 weights; ffn 960 takes 4 x 3 x 384 x 64 out again,
+    # so parameters and multiply-adds per pass match looped exactly
+    "looped-inject": dict(n_blocks=4, n_passes=3, inject=True, ffn=960),
 }
 
 
@@ -114,6 +117,8 @@ class Model(nn.Module):
         self.embed = nn.Embedding(cfg.vocab, cfg.dim)
         self.blocks = nn.ModuleList(Block(cfg) for _ in range(cfg.n_blocks))
         self.norm = RMSNorm(cfg.dim, cfg.eps)
+        if cfg.inject:
+            self.adapter = nn.Linear(2 * cfg.dim, cfg.dim, bias=False)
         cos, sin = rope_tables(cfg.dim // cfg.n_heads, cfg.ctx, cfg.rope_base)
         self.register_buffer("cos", cos, persistent=False)
         self.register_buffer("sin", sin, persistent=False)
@@ -131,26 +136,39 @@ class Model(nn.Module):
                 nn.init.normal_(p, std=std / math.sqrt(2 * self.cfg.depth))
             else:
                 nn.init.normal_(p, std=std)
+        if self.cfg.inject:
+            # starts as "keep the (normalised) state, ignore the embedding"
+            w = self.adapter.weight
+            nn.init.zeros_(w)
+            w.data[:, : self.cfg.dim] = torch.eye(self.cfg.dim)
 
     def n_params(self):
         return sum(p.numel() for p in self.parameters())
 
-    def forward(self, idx, passes=None, cache=None, pos=0):
+    def forward(self, idx, passes=None, cache=None, pos=0, trace=None):
         """idx: (B, T) token ids. passes overrides cfg.n_passes. cache is a list
         with one dict per logical block visit, filled in place. pos is the
-        position of idx[:, 0], needed when decoding with a cache."""
+        position of idx[:, 0], needed when decoding with a cache. trace, if a
+        list, gets the residual stream after every pass."""
         passes = self.cfg.n_passes if passes is None else passes
         T = idx.shape[1]
         cos, sin = self.cos[pos : pos + T], self.sin[pos : pos + T]
         e = self.embed(idx)
-        h = e if not self.cfg.inject else torch.zeros_like(e)
+        h = e
         for p in range(passes):
-            if self.cfg.inject:
-                h = h + e
+            if p and self.cfg.inject:
+                # one adapter for all passes, so any pass count is defined; both
+                # inputs are normalised, so e cannot pile up the way h + e does
+                h = self.adapter(torch.cat([self.rms(h), self.rms(e)], dim=-1))
             for i, block in enumerate(self.blocks):
                 c = None if cache is None else cache[p * len(self.blocks) + i]
                 h = block(h, cos, sin, c)
+            if trace is not None:
+                trace.append(h)
         return F.linear(self.norm(h), self.embed.weight)
+
+    def rms(self, x):
+        return F.rms_norm(x, (x.shape[-1],), eps=self.cfg.eps)
 
     @staticmethod
     def new_cache(cfg, passes=None):

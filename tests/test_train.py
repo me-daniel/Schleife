@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from schleife.model import Config, Model
-from schleife.train import Batches, lr_at, make_optimizer, train_step
+from schleife.train import Batches, lr_at, make_optimizer, pass_schedule, train_step
 
 TINY = dict(vocab=64, dim=32, n_heads=4, ffn=64, ctx=16, n_blocks=2, n_passes=2)
 
@@ -76,3 +76,16 @@ def test_resume_is_exact(tmp_path):
         return [(r["step"], r.get("loss"), r.get("dev_loss")) for r in log]
 
     assert losses(straight) == losses(resumed)
+
+
+def test_pass_schedule_matches_fixed_compute():
+    torch.manual_seed(0)
+    before = torch.get_rng_state()
+    s = pass_schedule("1-5", 12288 * 4, seed=17)
+    assert torch.equal(torch.get_rng_state(), before)  # init and batch order untouched
+    assert sum(s) == 3 * len(s)
+    assert sorted(set(s)) == [1, 2, 3, 4, 5]
+    assert min(s.count(k) for k in range(1, 6)) == len(s) // 5
+    assert s == pass_schedule("1-5", 12288 * 4, seed=17)
+    assert s != pass_schedule("1-5", 12288 * 4, seed=29)
+    assert pass_schedule("3", 8, seed=17) == [3] * 8

@@ -20,6 +20,7 @@ def test_param_counts():
     assert build("shallow").n_params() == 8_654_208
     thin = 4 * 256 * 256 + 3 * 256 * 512 + 2 * 256
     assert build("thin").n_params() == 12 * thin + 4096 * 256 + 256 == 8_919_296
+    assert build("looped-inject").n_params() == 8_654_208
 
 
 def test_deep_blocks_are_independent():
@@ -51,10 +52,14 @@ def test_looped_equals_unrolled_copy(inject):
     x = torch.randint(0, 64, (2, 16))
     if inject:
         # injection is not a block, so compare against the loop written out by hand
+        torch.nn.init.normal_(looped.adapter.weight, std=0.1)
+        rms = looped.rms
         e = looped.embed(x)
-        h = torch.zeros_like(e)
-        for _ in range(3):
-            h = h + e
+        h = e
+        for p in range(3):
+            if p:
+                w = looped.adapter.weight
+                h = rms(h) @ w[:, :32].T + rms(e) @ w[:, 32:].T
             for blk in looped.blocks:
                 h = blk(h, looped.cos[:16], looped.sin[:16])
         ref = torch.nn.functional.linear(looped.norm(h), looped.embed.weight)
@@ -87,6 +92,19 @@ def test_kv_cache_matches_full_forward(passes, inject):
         out.append(m(x[:, t : t + 1], passes=passes, cache=cache, pos=t))
     assert len(cache) == passes * 2
     assert torch.allclose(torch.cat(out, dim=1), full, atol=1e-10)
+
+
+def test_adapter_starts_as_identity_but_learns_from_e():
+    m = tiny(2, 3, inject=True)
+    x = torch.randint(0, 64, (2, 16))
+    trace = []
+    m(x, trace=trace)
+    assert len(trace) == 3
+    m.zero_grad()
+    m(x).sum().backward()
+    w = m.adapter.weight
+    assert torch.equal(w[:, :32], torch.eye(32, dtype=w.dtype))
+    assert w.grad[:, 32:].abs().sum() > 0
 
 
 def test_overfits_one_batch():

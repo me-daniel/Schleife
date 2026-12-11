@@ -69,14 +69,31 @@ def loss_fn(model, x, y, passes=None):
     return F.cross_entropy(upcast(logits).flatten(0, 1), y.flatten())
 
 
-def train_step(model, opt, micro_batches, clip, autocast):
-    """One optimizer update over a list of (x, y) micro-batches. Returns the
-    mean loss and the gradient norm before clipping."""
+def pass_schedule(spec, n, seed):
+    """Pass count for each of n micro-batches. "3" is fixed. A range like "1-5"
+    is a shuffled multiset with equal counts and the leftovers on the midpoint,
+    so the mean is exactly 3 and total compute matches the fixed run. It has its
+    own generator, so weight init and batch order stay as in a fixed run."""
+    lo, _, hi = spec.partition("-")
+    lo, hi = int(lo), int(hi or lo)
+    assert (lo + hi) % 2 == 0, "the range needs a whole-number midpoint"
+    k = hi - lo + 1
+    counts = torch.full((k,), n // k)
+    counts[k // 2] += n - counts.sum()
+    values = torch.repeat_interleave(torch.arange(lo, hi + 1), counts)
+    perm = torch.randperm(n, generator=torch.Generator().manual_seed(seed))
+    return values[perm].tolist()
+
+
+def train_step(model, opt, micro_batches, clip, autocast, passes=None):
+    """One optimizer update over a list of (x, y) micro-batches, with an optional
+    pass count for each. Returns the mean loss and the gradient norm before clipping."""
     opt.zero_grad(set_to_none=True)
     total = 0.0
-    for x, y in micro_batches:
+    passes = passes or [None] * len(micro_batches)
+    for (x, y), p in zip(micro_batches, passes, strict=True):
         with autocast:
-            loss = loss_fn(model, x, y) / len(micro_batches)
+            loss = loss_fn(model, x, y, p) / len(micro_batches)
         loss.backward()
         total += loss.detach()
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
@@ -120,7 +137,7 @@ def pick_device(name):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", choices=PRESETS, required=True)
-    ap.add_argument("--inject", action="store_true")
+    ap.add_argument("--passes", help='training passes, "3" or a range like "1-5" (per micro-batch)')
     ap.add_argument("--ctx", type=int, default=256)
     ap.add_argument("--seed", type=int, default=17)
     ap.add_argument("--out", required=True)
@@ -146,7 +163,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     device = pick_device(args.device)
     meta = json.loads((Path(args.data) / "meta.json").read_text())
-    cfg = Config(vocab=meta["vocab"], ctx=args.ctx, inject=args.inject, **PRESETS[args.model])
+    cfg = Config(vocab=meta["vocab"], ctx=args.ctx, **PRESETS[args.model])
 
     torch.manual_seed(args.seed)
     model = Model(cfg).to(device)
@@ -177,6 +194,7 @@ def main():
         torch.save(state, out / "ckpt.tmp")
         (out / "ckpt.tmp").replace(ckpt)
 
+    schedule = pass_schedule(args.passes or str(cfg.n_passes), args.steps * args.accum, args.seed)
     seqs_per_step = args.micro * args.accum
     tokens_per_step = seqs_per_step * cfg.ctx
     stop = min(args.steps, args.max_steps or args.steps)
@@ -193,7 +211,8 @@ def main():
         for m in range(args.accum):
             x, y = train.get(first + m * args.micro, args.micro)
             micro.append((x.to(device), y.to(device)))
-        loss, norm = train_step(model, opt, micro, args.clip, autocast)
+        passes = schedule[step * args.accum : (step + 1) * args.accum]
+        loss, norm = train_step(model, opt, micro, args.clip, autocast, passes)
         step += 1
 
         if step % args.log_every == 0 or step == stop:

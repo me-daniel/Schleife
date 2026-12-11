@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 
 from schleife.model import Config, Model
-from schleife.train import pick_device, sync
+from schleife.train import Batches, pick_device, sync
 
 
 def load(run_dir, device):
@@ -96,6 +96,23 @@ def latency(model, device, passes, prefill=128, decode=64, reps=5):
     return float(np.median(pre)), float(np.median(dec))
 
 
+@torch.no_grad()
+def pass_stats(model, x, passes):
+    """Per pass: RMS of the residual stream, and its relative step and cosine
+    to the previous pass, averaged over positions."""
+    trace = []
+    model(x, passes=passes, trace=trace)
+    out = []
+    for k, h in enumerate(trace):
+        r = {"pass": k + 1, "rms": h.pow(2).mean().sqrt().item()}
+        if k:
+            prev = trace[k - 1]
+            r["step"] = ((h - prev).norm(dim=-1) / h.norm(dim=-1)).mean().item()
+            r["cos"] = F.cosine_similarity(h, prev, dim=-1).mean().item()
+        out.append(r)
+    return out
+
+
 def sizes(cfg, n_params, passes, bytes_per=2):
     """Weight MiB and KV-cache MiB for one full context, both in bf16."""
     weights = n_params * bytes_per / 2**20
@@ -112,6 +129,7 @@ def main():
     ap.add_argument("--limit", type=int, help="only the first N stories")
     ap.add_argument("--latency", action="store_true", help="only time prefill and decode")
     ap.add_argument("--threads", type=int, help="CPU threads")
+    ap.add_argument("--diag", type=int, metavar="PASSES", help="only per-pass state statistics")
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
 
@@ -125,6 +143,13 @@ def main():
     starts = np.load(Path(args.data) / f"{args.split}.idx.npy")
     out = Path(args.run) / "eval"
     out.mkdir(exist_ok=True)
+
+    if args.diag:
+        x, _ = Batches(Path(args.data) / "dev.bin", cfg.ctx, seed=0).get(0, 64)
+        stats = pass_stats(model, x.to(device), args.diag)
+        (out / "diag.json").write_text(json.dumps(stats, indent=2) + "\n")
+        print(json.dumps(stats))
+        return
 
     if args.latency:
         # Latency only, on its own so it can get a quiet GPU while scoring runs elsewhere.
