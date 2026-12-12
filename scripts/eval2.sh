@@ -6,7 +6,7 @@
 set -e
 cd "$(dirname "$0")/.."
 ev="uv run python -m schleife.evaluate"
-runs=$(for d in runs/stage2/[BCD]-s*/; do [ -f "$d/done" ] && echo "${d%/}"; done)
+runs=$(for d in runs/stage2/[BCD]-s*/; do if [ -f "$d/done" ]; then echo "${d%/}"; fi; done)
 {
   for p in 3 6 1 2 4 5 8; do for run in $runs; do echo "$run --passes $p"; done; done
   for p in 5 8; do for s in 17 29 43; do echo "runs/stage1/looped-s$s --passes $p"; done; done
