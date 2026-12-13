@@ -11,6 +11,7 @@ models can be compared story by story. Pass counts already scored are skipped
 import argparse
 import json
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,7 @@ import torch
 import torch.nn.functional as F
 
 from schleife.model import Config, Model
-from schleife.train import Batches, pick_device, sync
+from schleife.train import Batches, evaluate, pick_device, sync
 
 
 def load(run_dir, device):
@@ -130,6 +131,7 @@ def main():
     ap.add_argument("--latency", action="store_true", help="only time prefill and decode")
     ap.add_argument("--threads", type=int, help="CPU threads")
     ap.add_argument("--diag", type=int, metavar="PASSES", help="only per-pass state statistics")
+    ap.add_argument("--dev-windows", type=int, metavar="N", help="only dev loss on training's first N dev windows")
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
 
@@ -149,6 +151,17 @@ def main():
         stats = pass_stats(model, x.to(device), args.diag)
         (out / "diag.json").write_text(json.dumps(stats, indent=2) + "\n")
         print(json.dumps(stats))
+        return
+
+    if args.dev_windows:
+        # The windows training logged its dev loss on, so the 3-pass value can be checked against the log.
+        dev = Batches(Path(args.data) / "dev.bin", cfg.ctx, seed=0)
+        results = []
+        for passes in args.passes or [cfg.n_passes]:
+            loss = evaluate(model, dev, args.dev_windows, 64, device, nullcontext(), passes=passes)
+            results.append({"passes": passes, "windows": args.dev_windows, "nats": loss})
+            print(json.dumps(results[-1]))
+        (out / "dev-windows.json").write_text(json.dumps(results, indent=2) + "\n")
         return
 
     if args.latency:
