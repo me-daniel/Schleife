@@ -15,7 +15,7 @@ Looped vs deep is the price of sharing weights at the same compute. Looped vs sh
 
 Everything else is the same (apart from thin's width): width 384, 6 heads, SwiGLU, RoPE, RMSNorm, tied embeddings, context 256, a 4096-token BPE trained on TinyStories, AdamW. Runs with the same seed see the same batches in the same order.
 
-Status: Stage 1 done (results below); Stage 2 not started.
+Status: Stages 1 and 2 done (results below).
 
 ## Learning rate
 
@@ -36,26 +36,73 @@ Test set: the 21,990 stories of the official validation split (4.9M tokens), eac
 
 | model   | params | seed 17 | seed 29 | seed 43 | decode ms/token |
 |---------|-------:|--------:|--------:|--------:|----------------:|
-| deep    | 22.8M  | 1.4811  | 1.4847  | 1.4840  | 2.58            |
-| looped  | 8.65M  | 1.5431  | 1.5491  | 1.5426  | 2.72            |
-| thin    | 8.92M  | 1.5787  | 1.5843  | 1.5796  | 2.21            |
-| shallow | 8.65M  | 1.5982  | 1.5990  | 1.5955  | 0.89            |
+| deep    | 22.8M  | 1.4811  | 1.4847  | 1.4840  | 1.99            |
+| looped  | 8.65M  | 1.5431  | 1.5491  | 1.5426  | 2.12            |
+| thin    | 8.92M  | 1.5787  | 1.5843  | 1.5796  | 1.74            |
+| shallow | 8.65M  | 1.5982  | 1.5990  | 1.5955  | 0.70            |
 
 The looped model beats both models of its size on every seed, by 0.050 to 0.055 over shallow and 0.035 to 0.037 over thin. Deep, with 2.6 times the parameters, is 0.059 to 0.064 ahead of it. Within one seed a bootstrap over stories gives these gaps an interval of about ±0.0007, smaller than the spread between seeds, so the spread between seeds is the error bar that matters.
 
-Sharing weights does not make the model faster. Decode time follows the number of blocks applied, not the parameter count: the looped model is as slow as deep. Timings are batch 1 on an Apple M5 Pro (MPS), one cached step after a 128-token prefill, median of 5 repeats, taken while other jobs kept the CPU busy.
+Sharing weights does not make the model faster. Decode time follows the number of blocks applied, not the parameter count: the looped model is a little slower than deep. Timings are batch 1 on an Apple M5 Pro (MPS), one cached step after a 128-token prefill, median of 5 repeats, mean of the three seeds, with nothing else on the GPU. (A first set, taken while other jobs kept the machine busy, came out 20-30% slower in the same order.)
 
-The looped model was trained with 3 passes. Run with a different number at test time (seed 17 decode times):
+The looped model was trained with 3 passes. Run with a different number at test time:
 
 | passes | seed 17 | seed 29 | seed 43 | decode ms/token |
 |-------:|--------:|--------:|--------:|----------------:|
-| 1      | 2.8064  | 3.0298  | 3.0616  | 0.89            |
-| 2      | 1.6987  | 1.7050  | 1.7280  | 1.71            |
-| 3      | 1.5431  | 1.5491  | 1.5426  | 2.72            |
-| 4      | 1.5908  | 1.6002  | 1.5956  | 4.15            |
-| 6      | 1.8452  | 1.8530  | 1.8489  | 6.16            |
+| 1      | 2.8064  | 3.0298  | 3.0616  | 0.71            |
+| 2      | 1.6987  | 1.7050  | 1.7280  | 1.39            |
+| 3      | 1.5431  | 1.5491  | 1.5426  | 2.12            |
+| 4      | 1.5908  | 1.6002  | 1.5956  | 3.18            |
+| 5      | 1.7029  | 1.7119  | 1.7089  | 3.97            |
+| 6      | 1.8452  | 1.8530  | 1.8489  | 4.69            |
+| 8      | 2.1644  | 2.1696  | 2.1610  | 6.44            |
 
-A fourth pass already makes it worse. Trained this way, the loop is a fixed-depth network that happens to reuse its weights; it cannot spend more compute for a better answer. Whether training with a varying number of passes changes that is the next stage.
+A fourth pass already makes it worse. Trained this way, the loop is a fixed-depth network that happens to reuse its weights; it cannot spend more compute for a better answer. Whether training with a varying number of passes changes that is Stage 2.
+
+## Stage 2: a varying number of passes
+
+Two changes to the looped model, crossed, three seeds each, with the same data, budget and learning rate as Stage 1 (`scripts/stage2.sh`):
+
+- **Sampled passes.** Each micro-batch runs between 1 and 5 passes. The counts are balanced so their mean is exactly 3, which keeps training compute equal to the fixed-3 run.
+- **Input injection.** Before every pass after the first, an adapter mixes the state with the token embeddings, `h = W [rms(h); rms(e)]`. W starts as `[I, 0]`, so the model starts out as the plain loop. The SwiGLU hidden size drops from 1024 to 960 to pay for W, so the parameter count (8,654,208) and the FLOPs per pass stay the same.
+
+| arm | passes in training | injection |
+|-----|--------------------|-----------|
+| A   | 3 (the Stage 1 looped runs) | no |
+| B   | 1-5                | no        |
+| C   | 3                  | yes       |
+| D   | 1-5                | yes       |
+
+Before training I wrote down what would count as success, with the seed as the unit: B and D at 3 passes within 0.010 nats of A on every seed; B and D getting better with every pass from 1 to 5; and the main test, D at 6 passes below D at every count from 1 to 5, on all three seeds.
+
+Test nats at 3 passes:
+
+| arm | seed 17 | seed 29 | seed 43 | decode ms/token |
+|-----|--------:|--------:|--------:|----------------:|
+| A   | 1.5431  | 1.5491  | 1.5426  | 2.12            |
+| B   | 1.5737  | 1.5745  | 1.5691  | 2.07            |
+| C   | 1.5284  | 1.5321  | 1.5266  | 2.10            |
+| D   | 1.5770  | 1.5672  | 1.5761  | 2.11            |
+
+At other pass counts (mean of the three seeds; `scripts/stage2_table.py` prints the range):
+
+| passes | A      | B      | C      | D      |
+|-------:|-------:|-------:|-------:|-------:|
+| 1      | 2.9659 | 1.6677 | 5.4752 | 1.6874 |
+| 2      | 1.7105 | 1.5853 | 2.2428 | 1.5864 |
+| 3      | 1.5449 | 1.5725 | 1.5290 | 1.5735 |
+| 4      | 1.5955 | 1.5732 | 1.7144 | 1.5729 |
+| 5      | 1.7079 | 1.5792 | 1.9613 | 1.5741 |
+| 6      | 1.8490 | 1.5875 | 2.1339 | 1.5752 |
+| 8      | 2.1650 | 1.6077 | 2.3189 | 1.5765 |
+
+Every criterion fails, on every seed, on test and on dev (the 2,048 dev windows training logged its loss on). B misses A by 0.025 to 0.031 and D by 0.018 to 0.034, against the 0.010 allowed. The other two fail narrowly: the curves flatten instead of falling. D is best at 4 passes on every seed and is 0.002 to 0.003 worse at 6; B is best at 3.
+
+What sampled passes do buy is a model that works at any depth. D at 8 passes is within 0.005 of its best on every seed, where A has lost 0.62. But extra passes stop helping after about 4, and the flat part of the curve sits 0.017 to 0.034 above A at 3 passes. B is stable too, but drifts up more: 0.035 worse at 8 than at 3.
+
+Injection on its own (C) gives the best model of the stage at its trained depth: 0.015 to 0.017 below A on every seed, at the same size and decode time. Off that depth it breaks even faster than A.
+
+The residual stream rules out one explanation for why a loop breaks beyond its depth. Measured on 64 dev windows, the RMS of the state grows every pass without injection (A from 5 to about 42 over 8 passes, B from 6 to 35) and stays flat with it (C and D between 10 and 13). Yet B is stable and C is not, so a growing state is not the cause. What the two stable arms share is training at more than one depth. In D the state also settles: the relative change from one pass to the next falls from about 0.3 at pass 2 to below 0.005 at pass 8. D converges to a fixed point, and that point is no better than 4 passes.
 
 ## Setup
 
@@ -79,7 +126,10 @@ A run resumes from `runs/<name>/ckpt.pt` if it exists. Logs go to `runs/<name>/l
 ```sh
 sh scripts/eval1.sh score             # per-story test NLL for every Stage 1 run (CPU)
 sh scripts/eval1.sh latency           # prefill and decode timings (wants a quiet GPU)
-uv run python scripts/stage1_table.py # the tables above
+uv run python scripts/stage1_table.py # the Stage 1 tables
+sh scripts/eval2.sh score             # the same for Stage 2, plus dev loss by pass count
+sh scripts/eval2.sh latency
+uv run python scripts/stage2_table.py # the Stage 2 tables and the criteria, seed by seed
 ```
 
 ## Notes

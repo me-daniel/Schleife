@@ -33,6 +33,15 @@ def paired(a, b, cnt, rng, reps=2000):
     return nats(diff, cnt), *np.percentile(boot, [2.5, 97.5])
 
 
+def decode_ms(model, passes):
+    """Mean over seeds of the batch-1 cached decode time."""
+    vals = []
+    for s in SEEDS:
+        lat = json.loads((RUNS / f"{model}-s{s}" / "eval" / "latency.json").read_text())
+        vals += [r["decode_ms"] for r in lat if r["passes"] == passes]
+    return np.mean(vals)
+
+
 def main():
     rng = np.random.default_rng(0)
     cnt0 = per_story("deep", 17, 1)[1]
@@ -46,10 +55,8 @@ def main():
     for m, p in MODELS.items():
         vals = [nats(*per_story(m, s, p)) for s in SEEDS]
         params = json.loads((RUNS / f"{m}-s17" / "run.json").read_text())["params"]
-        lat = json.loads((RUNS / f"{m}-s17" / "eval" / "latency.json").read_text())
-        dec = next(r["decode_ms"] for r in lat if r["passes"] == p)
         cells = " | ".join(f"{v:.4f}" for v in vals)
-        print(f"| {m} | {params / 1e6:.2f}M | {cells} | {np.mean(vals):.4f} | {dec:.2f} |")
+        print(f"| {m} | {params / 1e6:.2f}M | {cells} | {np.mean(vals):.4f} | {decode_ms(m, p):.2f} |")
 
     print("\nlooped minus other, per seed (95% bootstrap over stories):\n")
     print("| vs | " + " | ".join(f"s{s}" for s in SEEDS) + " |")
@@ -66,11 +73,9 @@ def main():
     print("\nlooped at other pass counts (trained with 3):\n")
     print("| passes | " + " | ".join(f"s{s}" for s in SEEDS) + " | decode ms |")
     print("|---|" + "---|" * (len(SEEDS) + 1))
-    lat = json.loads((RUNS / "looped-s17" / "eval" / "latency.json").read_text())
-    for p in [1, 2, 3, 4, 6]:
+    for p in [1, 2, 3, 4, 5, 6, 8]:
         cells = " | ".join(f"{nats(*per_story('looped', s, p)):.4f}" for s in SEEDS)
-        dec = next(r["decode_ms"] for r in lat if r["passes"] == p)
-        print(f"| {p} | {cells} | {dec:.2f} |")
+        print(f"| {p} | {cells} | {decode_ms('looped', p):.2f} |")
 
 
 if __name__ == "__main__":
