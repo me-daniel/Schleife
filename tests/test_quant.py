@@ -60,3 +60,16 @@ def test_measure_no_rounding_is_zero_and_split_adds_up():
     rhs = vis["local_sq"] + vis["prop_sq"] + 2 * vis["dot"]
     assert torch.allclose(lhs, rhs, rtol=1e-4, atol=1e-6)
     assert vis["prop_sq"][0] == 0  # the first visit has a clean input
+
+
+def test_quantized_keeps_adapter_diagonal():
+    torch.manual_seed(0)
+    m = Model(Config(n_blocks=1, n_passes=2, inject=True, dim=64, n_heads=2, ffn=128, vocab=50))
+    w = m.adapter.weight.data
+    w.add_(0.05 * torch.randn_like(w))
+    q = quantized(m, 4, diag=("adapter",)).adapter.weight.data
+    assert torch.equal(q.diagonal(), w.diagonal())
+    rest = w.clone()
+    rest.diagonal().zero_()
+    off = ~torch.eye(*w.shape, dtype=torch.bool)
+    assert torch.equal(q[off], rtn(rest, 4)[off])

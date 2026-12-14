@@ -35,13 +35,23 @@ def rtn(w, bits, group=64):
     return ((g / scale).round().clamp(-top, top) * scale).reshape(w.shape)
 
 
-def quantized(model, bits, group=64, keep=()):
+def quantized(model, bits, group=64, keep=(), diag=()):
     """A copy with every nn.Linear rounded (attention, MLP, adapter) except
-    the names in keep. The tied embedding is an nn.Embedding and stays FP."""
+    the names in keep. The tied embedding is an nn.Embedding and stays FP.
+    For the names in diag, the diagonal of the leading square block is kept
+    in FP and only the rest is rounded."""
     q = copy.deepcopy(model)
     for name, m in q.named_modules():
         if isinstance(m, nn.Linear) and name not in keep:
-            m.weight.data = rtn(m.weight.data, bits, group)
+            w = m.weight.data
+            d = w.diagonal().clone() if name in diag else None
+            if d is not None:
+                w = w.clone()
+                w.diagonal().zero_()
+            w = rtn(w, bits, group)
+            if d is not None:
+                w.diagonal().copy_(d)
+            m.weight.data = w
     return q
 
 
@@ -214,6 +224,7 @@ def main():
     conds = {"int8": [q8] * passes, "int4": [q4] * passes}
     if cfg.inject:
         conds["int4-fpW"] = [quantized(fp, 4, keep=("adapter",))] * passes
+        conds["int4-diag"] = [quantized(fp, 4, diag=("adapter",))] * passes
     for k in args.pulses if looped else []:
         if k <= passes:
             conds[f"int4@{k}"] = [q4 if r == k - 1 else fp for r in range(passes)]
