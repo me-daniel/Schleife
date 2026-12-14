@@ -56,7 +56,8 @@ def main():
         vals = [nats(*per_story(m, s, p)) for s in SEEDS]
         params = json.loads((RUNS / f"{m}-s17" / "run.json").read_text())["params"]
         cells = " | ".join(f"{v:.4f}" for v in vals)
-        print(f"| {m} | {params / 1e6:.2f}M | {cells} | {np.mean(vals):.4f} | {decode_ms(m, p):.2f} |")
+        ms = decode_ms(m, p)
+        print(f"| {m} | {params / 1e6:.2f}M | {cells} | {np.mean(vals):.4f} | {ms:.2f} |")
 
     print("\nlooped minus other, per seed (95% bootstrap over stories):\n")
     print("| vs | " + " | ".join(f"s{s}" for s in SEEDS) + " |")

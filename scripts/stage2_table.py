@@ -10,6 +10,7 @@ bootstrap only describes test-set noise. Dev is training's 2,048 dev windows
 """
 
 import json
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +22,7 @@ MARGIN = 0.010
 
 
 def run_dir(arm, seed):
-    return Path("runs/stage1/looped-s%d" % seed if arm == "A" else f"runs/stage2/{arm}-s{seed}")
+    return Path(f"runs/stage1/looped-s{seed}" if arm == "A" else f"runs/stage2/{arm}-s{seed}")
 
 
 def per_story(arm, seed, passes):
@@ -77,8 +78,8 @@ def criteria(score):
         cells = []
         for s in SEEDS:
             v = [score(arm, s, p) for p in range(1, 6)]
-            ok = None if None in v else all(b < a for a, b in zip(v, v[1:]))
-            cells.append(None if ok is None else (ok, "best at %d" % (1 + int(np.argmin(v)))))
+            ok = None if None in v else all(b < a for a, b in pairwise(v))
+            cells.append(None if ok is None else (ok, f"best at {1 + int(np.argmin(v))}"))
         rows.append((f"{arm} improves 1 -> 5", cells))
     for arm, label in [("D", "primary"), ("B", "secondary")]:
         cells = []
@@ -117,7 +118,8 @@ def main():
         devs = [logged_dev(arm, s) for s in SEEDS]
         cells = " | ".join(f"{v:.4f}" for v in vals)
         print(
-            f"| {arm} ({desc}) | {cells} | {np.mean(vals):.4f} | {np.mean(devs):.4f} | {decode_ms(arm, 3):.2f} |"
+            f"| {arm} ({desc}) | {cells} | {np.mean(vals):.4f} | "
+            f"{np.mean(devs):.4f} | {decode_ms(arm, 3):.2f} |"
         )
 
     print("\narm minus A at 3 passes, per seed (95% bootstrap over stories):\n")
