@@ -131,7 +131,9 @@ def main():
     ap.add_argument("--latency", action="store_true", help="only time prefill and decode")
     ap.add_argument("--threads", type=int, help="CPU threads")
     ap.add_argument("--diag", type=int, metavar="PASSES", help="only per-pass state statistics")
-    ap.add_argument("--dev-windows", type=int, metavar="N", help="only dev loss on training's first N dev windows")
+    ap.add_argument(
+        "--dev-windows", type=int, metavar="N", help="only dev loss on training's first N windows"
+    )
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
 
@@ -154,7 +156,8 @@ def main():
         return
 
     if args.dev_windows:
-        # The windows training logged its dev loss on, so the 3-pass value can be checked against the log.
+        # The windows training logged its dev loss on, so the 3-pass value can be
+        # checked against the log.
         dev = Batches(Path(args.data) / "dev.bin", cfg.ctx, seed=0)
         results = []
         for passes in args.passes or [cfg.n_passes]:
