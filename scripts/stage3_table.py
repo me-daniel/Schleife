@@ -8,6 +8,7 @@ Contrasts are taken within a seed on the same stories, with a 2,000-resample sto
 bootstrap; the statistic is recomputed on every draw. The seed is the unit.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -51,6 +52,42 @@ STAT = {
     "P2 int4 KL8 - KL3": lambda d, w: mean(d, "int4.kl", 8, w) - mean(d, "int4.kl", 3, w),
     "P3 pulse at 2, normalised gain 2->3": lambda d, w: gain(d, "int4@2", 2, 3, w),
 }
+
+
+def blocks(tag):
+    """Where the int4 error comes from, at the last block of each pass (mean of seeds):
+    relative state error, the shares of the squared error that are the block's own
+    rounding (local) and the incoming error pushed through it (propagated), and the
+    cosine between the two. Then rounding error and crest factor of the weights."""
+    print("\nint4 error at the last block of a pass: relative, local / propagated share, cos")
+    for a in ARMS:
+        js = [json.loads((run_dir(a, s) / "eval" / f"{tag}.json").read_text()) for s in SEEDS]
+        names = js[0]["visits"]
+        v = {k: np.mean([j["visit_mean"][k] for j in js], 0) for k in js[0]["visit_mean"]}
+        cells = []
+        for r in (1, 2, 3, 4, 8):
+            i = max(k for k, n in enumerate(names) if n.startswith(f"p{r}."))
+            t = v["total_sq"][i]
+            cos = (
+                v["dot"][i] / np.sqrt(v["local_sq"][i] * v["prop_sq"][i]) if v["prop_sq"][i] else 0
+            )
+            rel = np.sqrt(t / v["fp_sq"][i])
+            cells.append(
+                f"p{r} {rel:.3f} {v['local_sq'][i] / t:.2f}/{v['prop_sq'][i] / t:.2f} {cos:+.2f}"
+            )
+        print(f"  {a}  " + "  ".join(cells))
+    print("\nint4 weight rounding error and crest factor, mean of matrices and seeds")
+    for a in ARMS:
+        w = [
+            json.loads((run_dir(a, s) / "eval" / f"{tag}.json").read_text())["weights"]["int4"]
+            for s in SEEDS
+        ]
+        for kind in ("blocks", "adapter"):
+            ks = [k for k in w[0] if k.startswith(kind)]
+            if ks:
+                err = np.mean([x[k]["err"] for x in w for k in ks])
+                crest = np.mean([x[k]["crest"] for x in w for k in ks])
+                print(f"  {a} {kind:8s} {err:.4f} {crest:.3f}")
 
 
 def fmt(xs, f="%.4f"):
@@ -116,6 +153,7 @@ def main():
             for k in ("fp.nll", "int4.kl", "int4.dnll", "int8.kl")
         ]
         print(f"  {a:8s} {fmt(v)}")
+    blocks(tag)
 
     print("\nPredeclared contrasts, per seed: value [95% story bootstrap]")
     for name, pairs in CONTRASTS.items():

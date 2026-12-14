@@ -15,7 +15,7 @@ Looped vs deep is the price of sharing weights at the same compute. Looped vs sh
 
 Everything else is the same (apart from thin's width): width 384, 6 heads, SwiGLU, RoPE, RMSNorm, tied embeddings, context 256, a 4096-token BPE trained on TinyStories, AdamW. Runs with the same seed see the same batches in the same order.
 
-Status: Stages 1 and 2 done (results below).
+Status: Stages 1 to 3 done (results below).
 
 ## Learning rate
 
@@ -104,6 +104,63 @@ Injection on its own (C) gives the best model of the stage at its trained depth:
 
 The residual stream rules out one explanation for why a loop breaks beyond its depth. Measured on 64 dev windows, the RMS of the state grows every pass without injection (A from 5 to about 42 over 8 passes, B from 6 to 35) and stays flat with it (C and D between 10 and 13). Yet B is stable and C is not, so a growing state is not the cause. What the two stable arms share is training at more than one depth. In D the state also settles: the relative change from one pass to the next falls from about 0.3 at pass 2 to below 0.005 at pass 8. D converges to a fixed point, and that point is no better than 4 passes.
 
+## Stage 3: rounding the weights
+
+Does the way a loop is trained change what happens to rounding error as it goes round? Every checkpoint from Stages 1 and 2 is rounded to 4 and 8 bits and run next to its full-precision self on the same tokens (`scripts/stage3.sh`). The rounding is plain round-to-nearest: symmetric, 64 weights per scale along each row, levels -7..7 for 4 bits and -127..127 for 8, applied to every linear layer, including the adapter. Embeddings, norms and activations stay in full precision. The rounded weights are put back as floats, so this measures error only, not size or speed. Each stored block is rounded once and reused on every pass.
+
+Each checkpoint is measured three ways, at every pass count from 1 to 8:
+
+- **Rounded throughout:** the mean KL divergence from the full-precision predictions, per token.
+- **One rounded pass:** only pass 1, 2 or 6 uses the rounded weights, then the model goes back to full precision. How fast the difference in the state dies out shows whether the loop damps an error or keeps it. The state is RMS-normalised before comparing, because that is all the readout and every block see.
+- **Per block:** the error after each block is split exactly into the block's own rounding, measured on the clean input, and the incoming error pushed through the rounded block.
+
+Before looking at test, I fixed three comparisons, each within a seed: B against A and D against C, plus D against B for the second.
+
+- **P1:** KL at 3 passes.
+- **P2:** how much KL grows from 3 to 8 passes.
+- **P3:** how much of a one-pass error at pass 2 survives pass 3.
+
+An effect counts only if all three seeds agree in sign and each seed's 95% story-bootstrap interval excludes zero. The numbers below come from 2,000 test stories (451k tokens) drawn at random, the same stories for every model. The pipeline was checked on 500 dev stories first.
+
+KL per token, rounded to 4 bits throughout (mean of the three seeds):
+
+| passes | A      | B      | C      | D      | C, adapter kept | D, adapter kept |
+|-------:|-------:|-------:|-------:|-------:|----------------:|----------------:|
+| 1      | 0.0168 | 0.0167 | 0.0269 | 0.0175 | 0.0269          | 0.0175          |
+| 2      | 0.0163 | 0.0149 | 0.0348 | 0.0206 | 0.0190          | 0.0131          |
+| 3      | 0.0172 | 0.0159 | 0.0288 | 0.0254 | 0.0127          | 0.0130          |
+| 4      | 0.0196 | 0.0172 | 0.0447 | 0.0284 | 0.0175          | 0.0133          |
+| 6      | 0.0265 | 0.0200 | 0.0778 | 0.0311 | 0.0275          | 0.0137          |
+| 8      | 0.0342 | 0.0229 | 0.1006 | 0.0321 | 0.0347          | 0.0140          |
+
+At their own depth, the references give deep 0.0097, thin 0.0171 and shallow 0.0183. With 8 bits, every model stays below 0.0004.
+
+How much of a one-pass error is left one pass later (normalised state, mean of seeds; the seeds differ by at most 0.03):
+
+| rounded pass | A    | B    | C    | D    |
+|--------------|-----:|-----:|-----:|-----:|
+| 1, at pass 2 | 0.82 | 0.73 | 0.52 | 0.39 |
+| 2, at pass 3 | 0.75 | 0.78 | 0.47 | 0.38 |
+| 6, at pass 7 | 0.86 | 0.88 | 0.52 | 0.38 |
+
+Results of the three comparisons:
+
+| comparison | B - A | D - C | D - B |
+|------------|-------|-------|-------|
+| P1, KL at 3 | -0.0010 to -0.0016, effect | -0.0025 to -0.0043, effect | |
+| P2, KL growth 3 to 8 | -0.0093 to -0.0110, effect | -0.061 to -0.071, effect | -0.0010 to +0.0007, none |
+| P3, error left after one pass | +0.023 to +0.040, effect | -0.076 to -0.093, effect | |
+
+Training at mixed depths makes the rounded model a little closer to its full-precision self at 3 passes in both pairs. It also slows the growth of the error with more passes, by a lot. For D against C most of that is C breaking down beyond 3 passes rather than D being robust. Between the two models that stay stable at every depth, D and B, the growth is the same within 0.001 and changes sign across seeds.
+
+The damping comparison splits the two pairs. With injection, mixed-depth training makes the loop forget a disturbance faster: D keeps 0.38 of it per pass, C 0.47. Without injection it is the other way round: B keeps 0.78, A 0.75. So damping comes from injection, not from how the depth was trained. A rounded pass at 8 bits decays at the same rate as one at 4 bits (within 0.002), so these numbers describe the loop, not the size of the push. In D the push is almost gone after a few passes: a rounded pass 1 leaves a KL of 0.00004 at pass 8, where in A it leaves 0.0066.
+
+Damping does not stop the error when every pass is rounded. D forgets each push, but it settles on a slightly different point, and its KL levels off at 0.032 instead of falling. The per-block split shows why the plain loop grows instead. Without injection, the rounding a block adds lines up with the error it receives (cosine +0.34 in A and +0.42 in B at pass 8), so the same mistake piles up pass after pass. With injection the two are close to orthogonal (cosine about +0.05).
+
+The weakest part is the adapter. Rounding costs its weights 0.175 of their norm, against 0.108 for the blocks. The identity it starts from grows to 1.75 to 1.90 on the diagonal (mean per checkpoint), and in all six checkpoints the diagonal entry is the largest weight in every group of 64 that holds it. The other 63 weights in such a group get a step of about 0.26, while the RMS of the whole matrix is 0.14. Keeping just the adapter in full precision (3.4% of the parameters) halves the KL of C and D at 3 passes. D with the adapter kept is the most robust looped model: 0.013 at 3 passes and 0.014 at 8, flat, and below A and B at every depth from 2 on. Blocks round equally in every arm (error 0.108 to 0.109, crest factor 2.61 to 2.62), so the differences come from the dynamics, not from different weights.
+
+At the trained depth, looping does not multiply the rounding error. A, which runs each rounded block three times, ends up with the same KL as thin and shallow, which run each once (0.017 to 0.018), and about twice deep's. Without injection it grows past that depth.
+
 ## Setup
 
 ```sh
@@ -130,6 +187,8 @@ uv run python scripts/stage1_table.py # the Stage 1 tables
 sh scripts/eval2.sh score             # the same for Stage 2, plus dev loss by pass count
 sh scripts/eval2.sh latency
 uv run python scripts/stage2_table.py # the Stage 2 tables and the criteria, seed by seed
+sh scripts/stage3.sh test 2000        # 4- and 8-bit rounding through the passes (GPU)
+uv run python scripts/stage3_table.py # the Stage 3 tables and comparisons
 ```
 
 ## Notes
