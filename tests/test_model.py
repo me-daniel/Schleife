@@ -20,7 +20,17 @@ def test_param_counts():
     assert build("shallow").n_params() == 8_654_208
     thin = 4 * 256 * 256 + 3 * 256 * 512 + 2 * 256
     assert build("thin").n_params() == 12 * thin + 4096 * 256 + 256 == 8_919_296
-    assert build("looped-inject").n_params() == 8_654_208
+    assert build("looped-inject").n_params() == build("looped-inject-res").n_params() == 8_654_208
+
+
+def test_residual_injection_starts_as_plain_loop():
+    plain = build("looped", **TINY)
+    m = build("looped-inject-res", **TINY)
+    m.load_state_dict(plain.state_dict(), strict=False)
+    assert torch.count_nonzero(m.adapter.weight) == 0
+    x = torch.randint(0, 64, (2, 16))
+    for passes in (1, 2, 3, 5):
+        assert torch.equal(m(x, passes=passes), plain(x, passes=passes))
 
 
 def test_deep_blocks_are_independent():

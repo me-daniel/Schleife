@@ -66,8 +66,7 @@ def run(models, idx, record=None):
     h, states = e, []
     for p, m in enumerate(models):
         if p and m.cfg.inject:
-            x = torch.cat([m.rms(h), m.rms(e)], dim=-1)
-            h = m.adapter(x)
+            x, h = (h, e), m.inject(h, e)
             if record is not None:
                 record.append((("adapter", p), x, h))
         for i, block in enumerate(m.blocks):
@@ -81,7 +80,7 @@ def run(models, idx, record=None):
 def apply(model, key, x):
     kind, i = key
     if kind == "adapter":
-        return model.adapter(x)
+        return model.inject(*x)
     T = x.shape[1]
     return model.blocks[i](x, model.cos[:T], model.sin[:T])
 

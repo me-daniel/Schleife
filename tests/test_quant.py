@@ -1,15 +1,27 @@
+import pytest
 import torch
 
 from schleife.model import Config, Model
 from schleife.quant import measure, quantized, rtn, run
 
 
-def tiny(inject):
+def tiny(inject, residual=False):
     torch.manual_seed(0)
     cfg = Config(
-        vocab=32, dim=64, n_heads=2, ffn=128, ctx=16, n_blocks=2, n_passes=3, inject=inject
+        vocab=32,
+        dim=64,
+        n_heads=2,
+        ffn=128,
+        ctx=16,
+        n_blocks=2,
+        n_passes=3,
+        inject=inject,
+        residual=residual,
     )
-    return Model(cfg).eval()
+    m = Model(cfg).eval()
+    if residual:
+        torch.nn.init.normal_(m.adapter.weight, std=0.05)
+    return m
 
 
 def test_rtn_levels_and_error():
@@ -29,24 +41,25 @@ def test_rtn_levels_and_error():
     assert torch.allclose(rtn(w, 24), w, atol=1e-5)
 
 
-def test_run_matches_model_forward():
-    for inject in (False, True):
-        m = tiny(inject)
-        x = torch.randint(0, 32, (2, 16))
-        trace = []
-        m(x, passes=5, trace=trace)
-        states = run([m] * 5, x)
-        assert all(torch.equal(a, b) for a, b in zip(states, trace, strict=True))
-        # pass r of a longer run is an r-pass run
-        assert torch.equal(readout(m, states[1]), m(x, passes=2))
+@pytest.mark.parametrize("inject,residual", [(False, False), (True, False), (True, True)])
+def test_run_matches_model_forward(inject, residual):
+    m = tiny(inject, residual)
+    x = torch.randint(0, 32, (2, 16))
+    trace = []
+    m(x, passes=5, trace=trace)
+    states = run([m] * 5, x)
+    assert all(torch.equal(a, b) for a, b in zip(states, trace, strict=True))
+    # pass r of a longer run is an r-pass run
+    assert torch.equal(readout(m, states[1]), m(x, passes=2))
 
 
 def readout(m, h):
     return torch.nn.functional.linear(m.norm(h), m.embed.weight)
 
 
-def test_measure_no_rounding_is_zero_and_split_adds_up():
-    m = tiny(True)
+@pytest.mark.parametrize("residual", [False, True])
+def test_measure_no_rounding_is_zero_and_split_adds_up(residual):
+    m = tiny(True, residual)
     x = torch.randint(0, 32, (2, 16))
     y = torch.randint(0, 32, (2, 16))
     y[1, 10:] = -100

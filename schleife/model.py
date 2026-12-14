@@ -22,6 +22,7 @@ class Config:
     n_blocks: int = 12
     n_passes: int = 1
     inject: bool = False  # mix the token embedding back in before every pass after the first
+    residual: bool = False
     rope_base: float = 10000.0
     eps: float = 1e-6
 
@@ -39,6 +40,7 @@ PRESETS = {
     # the adapter adds 2 x 384 x 384 weights; ffn 960 takes 4 x 3 x 384 x 64 out again,
     # so parameters and multiply-adds per pass match looped exactly
     "looped-inject": dict(n_blocks=4, n_passes=3, inject=True, ffn=960),
+    "looped-inject-res": dict(n_blocks=4, n_passes=3, inject=True, residual=True, ffn=960),
 }
 
 
@@ -137,10 +139,16 @@ class Model(nn.Module):
             else:
                 nn.init.normal_(p, std=std)
         if self.cfg.inject:
-            # starts as "keep the (normalised) state, ignore the embedding"
-            w = self.adapter.weight
-            nn.init.zeros_(w)
-            w.data[:, : self.cfg.dim] = torch.eye(self.cfg.dim)
+            if self.cfg.residual:
+                nn.init.zeros_(self.adapter.weight)
+            else:
+                nn.init.eye_(self.adapter.weight)
+
+    def inject(self, h, e):
+        # one adapter for all passes, so any pass count is defined; both inputs
+        # are normalised, so e cannot pile up the way h + e does
+        y = self.adapter(torch.cat([self.rms(h), self.rms(e)], dim=-1))
+        return h + y if self.cfg.residual else y
 
     def n_params(self):
         return sum(p.numel() for p in self.parameters())
@@ -157,9 +165,7 @@ class Model(nn.Module):
         h = e
         for p in range(passes):
             if p and self.cfg.inject:
-                # one adapter for all passes, so any pass count is defined; both
-                # inputs are normalised, so e cannot pile up the way h + e does
-                h = self.adapter(torch.cat([self.rms(h), self.rms(e)], dim=-1))
+                h = self.inject(h, e)
             for i, block in enumerate(self.blocks):
                 c = None if cache is None else cache[p * len(self.blocks) + i]
                 h = block(h, cos, sin, c)
