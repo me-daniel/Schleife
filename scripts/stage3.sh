@@ -8,7 +8,7 @@
 set -e
 cd "$(dirname "$0")/.."
 split=${1:-dev} n=${2:-500}
-for run in runs/stage1/*-s* runs/stage2/[BCD]-s* runs/stage4/E-s*; do
+for run in runs/stage1/*-s* runs/stage2/[BCD]-s* runs/stage4/[EF]-s*; do
   [ -f "$run/done" ] || continue
   [ -f "$run/eval/quant-$split$n.json" ] && continue
   $RUNNER uv run python -m schleife.quant "$run" --split "$split" --stories "$n"

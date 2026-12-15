@@ -1,5 +1,6 @@
 import pytest
 import torch
+import torch.nn.functional as F
 
 from schleife.model import Config, Model, build
 
@@ -20,7 +21,8 @@ def test_param_counts():
     assert build("shallow").n_params() == 8_654_208
     thin = 4 * 256 * 256 + 3 * 256 * 512 + 2 * 256
     assert build("thin").n_params() == 12 * thin + 4096 * 256 + 256 == 8_919_296
-    assert build("looped-inject").n_params() == build("looped-inject-res").n_params() == 8_654_208
+    for name in ("looped-inject", "looped-inject-res", "looped-inject-renorm"):
+        assert build(name).n_params() == 8_654_208
 
 
 def test_residual_injection_starts_as_plain_loop():
@@ -31,6 +33,21 @@ def test_residual_injection_starts_as_plain_loop():
     x = torch.randint(0, 64, (2, 16))
     for passes in (1, 2, 3, 5):
         assert torch.equal(m(x, passes=passes), plain(x, passes=passes))
+
+
+def test_renorm_injection_starts_as_normalised_loop():
+    plain = build("looped", **TINY)
+    m = build("looped-inject-renorm", **TINY)
+    m.load_state_dict(plain.state_dict(), strict=False)
+    x = torch.randint(0, 64, (2, 16))
+    T = x.shape[1]
+    h = plain.embed(x)
+    for p in range(3):
+        if p:
+            h = plain.rms(h)
+        for b in plain.blocks:
+            h = b(h, plain.cos[:T], plain.sin[:T])
+    assert torch.allclose(m(x, passes=3), F.linear(plain.norm(h), plain.embed.weight))
 
 
 def test_deep_blocks_are_independent():

@@ -15,12 +15,18 @@ from pathlib import Path
 import numpy as np
 
 SEEDS = [17, 29, 43]
-ARMS = ["A", "B", "C", "D"]
+ARMS = ["A", "B", "C", "D", "E"]
 REFS = ["deep", "thin", "shallow"]
 CONTRASTS = {
     "P1 int4 KL at 3 passes": (["B", "A"], ["D", "C"]),
     "P2 int4 KL8 - KL3": (["B", "A"], ["D", "C"], ["D", "B"]),
     "P3 pulse at 2, normalised gain 2->3": (["B", "A"], ["D", "C"]),
+}
+# E (residual adapter) came after Stage 3, so its contrasts with D are a follow-up
+FOLLOW_UP = {
+    "P1 int4 KL at 3 passes": (["E", "D"],),
+    "P2 int4 KL8 - KL3": (["E", "D"],),
+    "P3 pulse at 2, normalised gain 2->3": (["E", "D"],),
 }
 
 
@@ -29,6 +35,8 @@ def run_dir(arm, seed):
         return Path(f"runs/stage1/looped-s{seed}")
     if arm in REFS:
         return Path(f"runs/stage1/{arm}-s{seed}")
+    if arm == "E":
+        return Path(f"runs/stage4/E-s{seed}")
     return Path(f"runs/stage2/{arm}-s{seed}")
 
 
@@ -117,6 +125,7 @@ def main():
         ("int4 dNLL", "int4.dnll"),
         ("int8 KL", "int8.kl"),
         ("int4 adapter-FP KL", "int4-fpW.kl"),
+        ("int4 diagonal-FP KL", "int4-diag.kl"),
     ]
     for label, key in rows:
         for a in ARMS:
@@ -155,8 +164,13 @@ def main():
         print(f"  {a:8s} {fmt(v)}")
     blocks(tag)
 
-    print("\nPredeclared contrasts, per seed: value [95% story bootstrap]")
-    for name, pairs in CONTRASTS.items():
+    for title, table in (("Predeclared contrasts", CONTRASTS), ("Follow-up contrasts", FOLLOW_UP)):
+        contrasts(title, table, data, one, W)
+
+
+def contrasts(title, table, data, one, W):
+    print(f"\n{title}, per seed: value [95% story bootstrap]")
+    for name, pairs in table.items():
         f = STAT[name]
         print(f"  {name}")
         for x, y in pairs:
