@@ -23,6 +23,7 @@ def test_param_counts():
     assert build("thin").n_params() == 12 * thin + 4096 * 256 + 256 == 8_919_296
     for name in ("looped-inject", "looped-inject-res", "looped-inject-renorm"):
         assert build(name).n_params() == 8_654_208
+    assert build("looped-inject-gain").n_params() == 8_654_208 + 384
 
 
 def test_residual_injection_starts_as_plain_loop():
@@ -35,9 +36,10 @@ def test_residual_injection_starts_as_plain_loop():
         assert torch.equal(m(x, passes=passes), plain(x, passes=passes))
 
 
-def test_renorm_injection_starts_as_normalised_loop():
+@pytest.mark.parametrize("name", ["looped-inject-renorm", "looped-inject-gain"])
+def test_renorm_injection_starts_as_normalised_loop(name):
     plain = build("looped", **TINY)
-    m = build("looped-inject-renorm", **TINY)
+    m = build(name, **TINY)
     m.load_state_dict(plain.state_dict(), strict=False)
     x = torch.randint(0, 64, (2, 16))
     T = x.shape[1]

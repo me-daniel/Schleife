@@ -24,6 +24,7 @@ class Config:
     inject: bool = False  # mix the token embedding back in before every pass after the first
     residual: bool = False  # h + adapter(...), adapter starting at 0
     renorm: bool = False  # with residual: rms(h) + adapter(...)
+    gain: bool = False  # with renorm: a learned gain on rms(h), an FP norm weight
     rope_base: float = 10000.0
     eps: float = 1e-6
 
@@ -44,6 +45,9 @@ PRESETS = {
     "looped-inject-res": dict(n_blocks=4, n_passes=3, inject=True, residual=True, ffn=960),
     "looped-inject-renorm": dict(
         n_blocks=4, n_passes=3, inject=True, residual=True, renorm=True, ffn=960
+    ),
+    "looped-inject-gain": dict(
+        n_blocks=4, n_passes=3, inject=True, residual=True, renorm=True, gain=True, ffn=960
     ),
 }
 
@@ -123,6 +127,8 @@ class Model(nn.Module):
         self.embed = nn.Embedding(cfg.vocab, cfg.dim)
         self.blocks = nn.ModuleList(Block(cfg) for _ in range(cfg.n_blocks))
         self.norm = RMSNorm(cfg.dim, cfg.eps)
+        if cfg.gain:
+            self.state_norm = RMSNorm(cfg.dim, cfg.eps)
         if cfg.inject:
             self.adapter = nn.Linear(2 * cfg.dim, cfg.dim, bias=False)
         cos, sin = rope_tables(cfg.dim // cfg.n_heads, cfg.ctx, cfg.rope_base)
@@ -154,7 +160,9 @@ class Model(nn.Module):
         y = self.adapter(torch.cat([self.rms(h), self.rms(e)], dim=-1))
         if not self.cfg.residual:
             return y
-        return (self.rms(h) if self.cfg.renorm else h) + y
+        if not self.cfg.renorm:
+            return h + y
+        return (self.state_norm(h) if self.cfg.gain else self.rms(h)) + y
 
     def n_params(self):
         return sum(p.numel() for p in self.parameters())

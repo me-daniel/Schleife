@@ -5,7 +5,7 @@ from schleife.model import Config, Model
 from schleife.quant import measure, quantized, rtn, run
 
 
-def tiny(inject, residual=False, renorm=False):
+def tiny(inject, residual=False, renorm=False, gain=False):
     torch.manual_seed(0)
     cfg = Config(
         vocab=32,
@@ -18,6 +18,7 @@ def tiny(inject, residual=False, renorm=False):
         inject=inject,
         residual=residual,
         renorm=renorm,
+        gain=gain,
     )
     m = Model(cfg).eval()
     if residual:
@@ -42,12 +43,18 @@ def test_rtn_levels_and_error():
     assert torch.allclose(rtn(w, 24), w, atol=1e-5)
 
 
-KINDS = [(False, False, False), (True, False, False), (True, True, False), (True, True, True)]
+KINDS = [
+    (False, False, False, False),
+    (True, False, False, False),
+    (True, True, False, False),
+    (True, True, True, False),
+    (True, True, True, True),
+]
 
 
-@pytest.mark.parametrize("inject,residual,renorm", KINDS)
-def test_run_matches_model_forward(inject, residual, renorm):
-    m = tiny(inject, residual, renorm)
+@pytest.mark.parametrize("inject,residual,renorm,gain", KINDS)
+def test_run_matches_model_forward(inject, residual, renorm, gain):
+    m = tiny(inject, residual, renorm, gain)
     x = torch.randint(0, 32, (2, 16))
     trace = []
     m(x, passes=5, trace=trace)
@@ -61,9 +68,9 @@ def readout(m, h):
     return torch.nn.functional.linear(m.norm(h), m.embed.weight)
 
 
-@pytest.mark.parametrize("inject,residual,renorm", KINDS[1:])
-def test_measure_no_rounding_is_zero_and_split_adds_up(inject, residual, renorm):
-    m = tiny(inject, residual, renorm)
+@pytest.mark.parametrize("inject,residual,renorm,gain", KINDS[1:])
+def test_measure_no_rounding_is_zero_and_split_adds_up(inject, residual, renorm, gain):
+    m = tiny(inject, residual, renorm, gain)
     x = torch.randint(0, 32, (2, 16))
     y = torch.randint(0, 32, (2, 16))
     y[1, 10:] = -100
