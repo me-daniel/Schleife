@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 SEEDS = [17, 29, 43]
-ARMS = ["A", "B", "C", "D", "E", "F", "G"]
+ARMS = ["A", "B", "C", "D", "E", "F", "G", "H"]
 REFS = ["deep", "thin", "shallow"]
 CONTRASTS = {
     "P1 int4 KL at 3 passes": (["B", "A"], ["D", "C"]),
@@ -24,8 +24,26 @@ CONTRASTS = {
 }
 # E, F, G (Stage 4) came after Stage 3, so its contrasts with D are a follow-up
 FOLLOW_UP = {
-    "P1 int4 KL at 3 passes": (["E", "D"], ["F", "D"], ["F", "E"], ["G", "D"], ["G", "E"]),
-    "P2 int4 KL8 - KL3": (["E", "D"], ["F", "D"], ["F", "E"], ["G", "D"], ["G", "E"]),
+    "P1 int4 KL at 3 passes": (
+        ["E", "D"],
+        ["F", "D"],
+        ["F", "E"],
+        ["G", "D"],
+        ["G", "E"],
+        ["H", "D"],
+        ["H", "E"],
+        ["H", "G"],
+    ),
+    "P2 int4 KL8 - KL3": (
+        ["E", "D"],
+        ["F", "D"],
+        ["F", "E"],
+        ["G", "D"],
+        ["G", "E"],
+        ["H", "D"],
+        ["H", "E"],
+        ["H", "G"],
+    ),
     "P3 pulse at 2, normalised gain 2->3": (
         ["E", "D"],
         ["F", "D"],
@@ -41,7 +59,7 @@ def run_dir(arm, seed):
         return Path(f"runs/stage1/looped-s{seed}")
     if arm in REFS:
         return Path(f"runs/stage1/{arm}-s{seed}")
-    if arm in ("E", "F", "G"):
+    if arm in ("E", "F", "G", "H"):
         return Path(f"runs/stage4/{arm}-s{seed}")
     return Path(f"runs/stage2/{arm}-s{seed}")
 

@@ -50,11 +50,14 @@ def lr_at(step, steps, lr, min_lr, warmup):
     return min_lr + 0.5 * (lr - min_lr) * (1 + math.cos(math.pi * t))
 
 
-def make_optimizer(model, lr, wd):
-    decay = [p for n, p in model.named_parameters() if p.ndim == 2 and n.startswith("blocks.")]
-    other = [
-        p for n, p in model.named_parameters() if not (p.ndim == 2 and n.startswith("blocks."))
-    ]
+def make_optimizer(model, lr, wd, decay_adapter=False):
+    def decayed(n, p):
+        return p.ndim == 2 and (
+            n.startswith("blocks.") or (decay_adapter and n == "adapter.weight")
+        )
+
+    decay = [p for n, p in model.named_parameters() if decayed(n, p)]
+    other = [p for n, p in model.named_parameters() if not decayed(n, p)]
     groups = [{"params": decay, "weight_decay": wd}, {"params": other, "weight_decay": 0.0}]
     return torch.optim.AdamW(groups, lr=lr, betas=(0.9, 0.95), eps=1e-8)
 
@@ -150,6 +153,7 @@ def main():
     ap.add_argument("--min-lr", type=float, default=3e-5)
     ap.add_argument("--warmup", type=int, default=128)
     ap.add_argument("--wd", type=float, default=0.1)
+    ap.add_argument("--decay-adapter", action="store_true", help="weight decay on the adapter too")
     ap.add_argument("--clip", type=float, default=1.0)
     ap.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     ap.add_argument("--eval-every", type=int, default=256)
@@ -167,7 +171,7 @@ def main():
 
     torch.manual_seed(args.seed)
     model = Model(cfg).to(device)
-    opt = make_optimizer(model, args.lr, args.wd)
+    opt = make_optimizer(model, args.lr, args.wd, args.decay_adapter)
     train = Batches(Path(args.data) / "train.bin", cfg.ctx, args.seed)
     dev = Batches(Path(args.data) / "dev.bin", cfg.ctx, seed=0)
     autocast = (

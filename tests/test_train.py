@@ -5,7 +5,7 @@ import sys
 import numpy as np
 import torch
 
-from schleife.model import Config, Model
+from schleife.model import Config, Model, build
 from schleife.train import Batches, lr_at, make_optimizer, pass_schedule, train_step
 
 TINY = dict(vocab=64, dim=32, n_heads=4, ffn=64, ctx=16, n_blocks=2, n_passes=2)
@@ -89,3 +89,11 @@ def test_pass_schedule_matches_fixed_compute():
     assert s == pass_schedule("1-5", 12288 * 4, seed=17)
     assert s != pass_schedule("1-5", 12288 * 4, seed=29)
     assert pass_schedule("3", 8, seed=17) == [3] * 8
+
+
+def test_adapter_decay_is_opt_in():
+    m = build("looped-inject-gain", vocab=64, dim=32, n_heads=4, ffn=64, ctx=32)
+    for flag in (False, True):
+        decay, _ = make_optimizer(m, 1e-3, 0.1, flag).param_groups
+        assert any(p is m.adapter.weight for p in decay["params"]) == flag
+        assert not any(p is m.state_norm.weight for p in decay["params"])
