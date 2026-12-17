@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 
 import numpy as np
+import pytest
 import torch
 
 from schleife.model import build
@@ -12,20 +13,21 @@ def tiny():
     return build("looped", vocab=V, dim=32, n_heads=4, ffn=64, n_blocks=1)
 
 
-def test_chains():
+@pytest.mark.parametrize("n", [68, 20, 8])
+def test_chains(n):
     rng = torch.Generator().manual_seed(17)
-    for k in range(1, 17):
-        x, y = batch(rng, 8, k, k)
-        assert x.shape == y.shape == (8, 207)
+    for k in range(1, (n - 2) // 4):
+        x, y = batch(rng, 8, k, k, n)
+        assert x.shape == y.shape == (8, 3 * n + 3)
         assert (y[:, :-1] == -100).all()
         tokens = torch.cat([x, y[:, -1:]], dim=1)
-        assert tokens.shape == (8, 208)
+        assert tokens.shape == (8, 3 * n + 4)
         for row in tokens.tolist():
             query, start, equal, answer = row[-4:]
             assert (query, equal) == (129, 130)
-            assert row[1:-4:3] == [128] * 68
+            assert row[1:-4:3] == [128] * n
             edges = dict(zip(row[:-4:3], row[2:-4:3], strict=True))
-            assert len(edges) == 68
+            assert len(edges) == n
             assert edges.keys() <= set(range(128))
             assert set(edges.values()) <= edges.keys()
             sinks = {a for a, b in edges.items() if a == b}
@@ -72,3 +74,10 @@ def test_pass_ends():
     correct = score(model, [4], passes, 8, 123, "cpu")
     assert correct.shape == (1, 3, 8) and correct.dtype == np.bool_
     np.testing.assert_array_equal(correct[0], (separate == y[:, -1]).numpy())
+
+
+def test_too_few_edges():
+    rng = torch.Generator().manual_seed(17)
+    for n, k in ((7, 1), (9, 1), (21, 4)):
+        with pytest.raises(ValueError):
+            batch(rng, 2, k, k, n)
