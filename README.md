@@ -177,12 +177,15 @@ Test nats per token (all 21,990 stories, mean of the three seeds), and the Stage
 | E | 1.5666 | 1.5718 | 1.5897 | 0.0154 | 0.0190 | 0.74 | 0.109 |
 | F | 1.5713 | 1.5719 | 1.5742 | 0.0184 | 0.0218 | 0.37 | 0.130 |
 | G | 1.5707 | 1.5717 | 1.5751 | 0.0176 | 0.0211 | 0.39 | 0.123 |
+| H | 1.5653 | 1.5664 | 1.5698 | 0.0162 | 0.0188 | 0.39 | 0.114 |
 
 "Pulse kept per pass" is the normalised gain from pass 2 to 3 after rounding pass 2 alone, as in Stage 3. At 3 passes the four arms are within the spread of the seeds in full precision (E is best on two seeds and worst on the third). Decode time is the same within 10%, about the timing noise.
 
 Damping comes from the renormalisation. E keeps 0.74 of a push per pass, as the plain loops do (A 0.75, B 0.78), and its rounding error lines up with the error it inherits (cosine +0.42 at pass 8, as in B). F and G keep 0.37 to 0.39, as D does, and their full-precision loss stays flat to 8 passes while E's rises past the 5 it was trained on. Mixing the embedding back in is the same in all four. What differs is whether the next pass sees the state at its own scale or normalised.
 
 Taking the identity out of W fixes the rounding only where nothing needs a large diagonal. E's adapter rounds like a block (error 0.109) and E has the lowest KL of any looped model with nothing kept in full precision: 0.015 at 3 passes, against 0.025 for D, with all three seeds agreeing. F's adapter grows a diagonal of +0.75 to +0.89 on its own (mean per checkpoint), which brings the total gain on the normalised state back to 1.75 to 1.89, the same as D's diagonal (1.75 to 1.90). G was meant to take that gain out of W, but its learned gain (1.61 to 1.75) and W's diagonal (0.61 to 0.75) both grow: the loss cannot tell them apart and neither is decayed, so the split is arbitrary. F and G land between D and E (0.0184 and 0.0176 at 3 passes).
+
+H is G with weight decay on the adapter (`--decay-adapter`); the gain is not decayed, so the loss now prefers to keep the gain there. It does: the adapter's diagonal stays at 0.17 to 0.23 and the gain takes 1.60 to 1.74. H keeps D's damping (0.39), has the lowest full-precision loss of any looped arm at every depth (flat from 3 to 8 passes), and rounds to 0.016 at 3 passes and 0.019 at 8 with nothing kept in full precision. E is 0.001 lower at 3 passes but grows faster and does not damp. All three seeds agree on H against D, E and G for the KL at 3 passes and its growth to 8.
 
 The diagonal can also be moved after training, for free. The diagonal of the state half of W multiplies `rms(h)` channel by channel, so it can be folded into a full-precision gain without changing the model, and only the rest of W rounded. That is the "diagonal kept" condition in `quant.py`, and it gives the same 0.016 to 0.017 at 3 passes for D, F and G. Keeping the whole adapter in full precision gives 0.013 for all three, and at most 0.014 at 8 passes. The loops that damp are the most robust to rounding once their adapter is spared, and E, which does not damp, is the best one if nothing is.
 
@@ -214,7 +217,7 @@ sh scripts/eval2.sh latency
 uv run python scripts/stage2_table.py # the Stage 2 tables and the criteria, seed by seed
 sh scripts/stage3.sh test 2000        # 4- and 8-bit rounding through the passes (GPU)
 uv run python scripts/stage3_table.py # the Stage 3 tables and comparisons, Stage 4 arms included
-sh scripts/stage4.sh                  # train arms E, F and G
+sh scripts/stage4.sh                  # train arms E to H
 sh scripts/eval4.sh                   # test NLL, dev loss and timings for Stage 4 (GPU)
 ```
 
