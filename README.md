@@ -15,7 +15,7 @@ Looped vs deep is the price of sharing weights at the same compute. Looped vs sh
 
 Everything else is the same (apart from thin's width): width 384, 6 heads, SwiGLU, RoPE, RMSNorm, tied embeddings, context 256, a 4096-token BPE trained on TinyStories, AdamW. Runs with the same seed see the same batches in the same order.
 
-Status: Stages 1 to 4 done (results below).
+Status: Stages 1 to 5 done (results below).
 
 ## Learning rate
 
@@ -189,6 +189,33 @@ H is G with weight decay on the adapter (`--decay-adapter`); the gain is not dec
 
 The diagonal can also be moved after training, for free. The diagonal of the state half of W multiplies `rms(h)` channel by channel, so it can be folded into a full-precision gain without changing the model, and only the rest of W rounded. That is the "diagonal kept" condition in `quant.py`, and it gives the same 0.016 to 0.017 at 3 passes for D, F and G. Keeping the whole adapter in full precision gives 0.013 for all three, and at most 0.014 at 8 passes. The loops that damp are the most robust to rounding once their adapter is spared, and E, which does not damp, is the best one if nothing is.
 
+## Stage 5: following pointers
+
+Stages 1 to 4 measure loss on stories, where depth helps a little everywhere. Stage 5 asks for something that needs a fixed number of sequential steps. A prompt lists 68 edges `a > b` in random order over random node labels: four chains that end in a node pointing to itself, plus a cycle that uses up the remaining nodes. It ends with `? s =`, and the answer is the node reached from s after k hops (`schleife/pointer.py`). The answer is always one of the four ends, so guessing gets 25%.
+
+Trained on the answer alone, every model stays at 25%. The four ends are easy to find by counting (each appears three times), and the gradient never gets past that. Three changes make the task learnable, and every arm gets all three (`scripts/stage5.sh`):
+
+- for the first few hundred steps, an extra loss teaches the heads of block one to look from each `b` back to its `a`, and from `=` back to s (`--guide`). It says nothing about which edge matches the query.
+- the attention and MLP output weights start 10 times smaller and learn at a tenth of the rate (`--residual-scale 0.1`). Without this no model learns even one hop.
+- a curriculum: 8 edges with one hop, then 20 edges with 1 to 2, 36 with 1 to 4, and 68 with 1 to 4, each stage starting from the last (`--init-from`).
+
+The looped model trains at 3 passes on the first two stages and at 5 to 9 (drawn per batch) on the last two. Accuracy on fresh prompts with 68 edges, 256 per cell, seeds 17 and 29 for looped and 17 for deep. Seed 29 and deep followed the script's path; seed 17 took a detour through a fixed 5 passes before the same last stage.
+
+| model | block applications | k = 1 | 2 | 4 | 6 | 8 to 16 |
+|---|---|---|---|---|---|---|
+| deep, 12 blocks | 12 | 1.00 | 0.99 | 0.29 | 0.23 | 0.22 to 0.30 |
+| looped, 3 passes | 12 | 0.99 to 1.00 | 0.99 to 1.00 | 0.00 to 0.01 | 0.00 to 0.01 | 0.00 to 0.02 |
+| looped, 7 passes | 28 | 0.99 to 1.00 | 1.00 | 0.95 to 0.97 | 0.39 to 0.51 | 0.15 to 0.23 |
+| looped, 14 passes | 56 | 0.98 to 0.99 | 0.99 | 0.93 to 0.95 | 0.36 to 0.52 | 0.19 to 0.27 |
+
+The looped model takes one hop per pass. At four hops the answer is at 0% after 3 passes and above 90% from pass 4 on, in both seeds, and once found it stays put through 14 passes. Read pass by pass on two hops (20 edges), the output after pass 1 is the middle node in all of 1,024 prompts, and the end node after pass 2 in 981.
+
+Hops follow block applications, not distinct weights. The shallow model (the looped model's 4 blocks, trained to run once) fails at two hops on 20 edges (0.19 to 0.22) where the looped model at 3 passes gets 0.98. At 12 block applications the looped and the deep model are equal: both solve two hops and neither solves four. Only the looped model can be run longer, and with 4 or more passes it solves four hops at a third of deep's parameters.
+
+It does not reach further than it was trained. Past four hops, extra passes buy one or two hops at most (k = 6 at 0.39 and 0.52 for the two seeds) and nothing from 8 on. Training at a fixed 5 passes gave the same picture (0.31 at k = 6, seed 17). Training on 1 to 8 hops at 9 to 13 passes did not get past chance at k = 8 in 665 steps (22 minutes), and k = 4 fell to 0.45 to 0.68 meanwhile, so whether more training gets there is open.
+
+Limits. Deep does not learn four hops under this recipe, and a sweep did not change that: learning rate 5e-4 or 1e-3 (which diverges), no guide, a 1-to-3-hop step, and residual scales 1 and 0.3 from scratch (which do not learn one hop). The recipe was found on the looped model, so deep's failure may be the recipe's and not depth's. Two seeds for looped and one for deep and shallow, all short runs. Like for like, looped and deep tie; the looped advantage on four hops is bought with more compute.
+
 ## Setup
 
 ```sh
@@ -219,6 +246,7 @@ sh scripts/stage3.sh test 2000        # 4- and 8-bit rounding through the passes
 uv run python scripts/stage3_table.py # the Stage 3 tables and comparisons, Stage 4 arms included
 sh scripts/stage4.sh                  # train arms E to H
 sh scripts/eval4.sh                   # test NLL, dev loss and timings for Stage 4 (GPU)
+sh scripts/stage5.sh                  # pointer curriculum for looped, deep and shallow, then accuracy by hops and passes
 ```
 
 ## Notes
