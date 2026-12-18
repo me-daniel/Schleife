@@ -12,8 +12,16 @@ import torch
 import torch.nn.functional as F
 
 from schleife.evaluate import load
-from schleife.model import PRESETS, build
-from schleife.train import lr_at, make_optimizer, pass_schedule, pick_device, sync, train_step
+from schleife.model import PRESETS, apply_rope, build
+from schleife.train import (
+    loss_fn,
+    lr_at,
+    make_optimizer,
+    pass_schedule,
+    pick_device,
+    sync,
+    train_step,
+)
 
 NODES, ARROW, QUERY, EQUAL, V = 128, 128, 129, 130, 132
 CHAINS, EDGES = 4, 68
@@ -46,6 +54,22 @@ def batch(rng, size, lo, hi, edges=EDGES):
     y = torch.full_like(x, -100)
     y[:, -1:] = labels.gather(1, start + width - 1)
     return x, y
+
+
+def source_loss(model, x):
+    """Teach block one where to read the source in each triple, including '? s ='."""
+    block = model.blocks[0]
+    b, t = x.shape
+    heads = block.attn.n_heads
+    qkv = block.attn.qkv(block.norm1(model.embed(x)))
+    q, k, _ = qkv.view(b, t, 3, heads, -1).permute(2, 0, 3, 1, 4)
+    q, k = [apply_rope(a, model.cos[:t], model.sin[:t]) for a in (q, k)]
+    pos = torch.arange(2, t, 3, device=x.device)
+    logits = (q[:, :, 2::3] @ k.transpose(-1, -2)) / q.size(-1) ** 0.5
+    logits.masked_fill_(torch.arange(t, device=x.device) > pos[:, None], -torch.inf)
+    target = pos - 2
+    target[-1] = t - 2
+    return F.cross_entropy(logits.flatten(0, 2), target.repeat(b * heads))
 
 
 @torch.no_grad()
@@ -134,8 +158,17 @@ def train(args):
             for g in opt.param_groups:
                 g["lr"] = lr
             x, y = batch(rng, args.batch, *hops, args.edges)
-            micro = [(x.to(device), y.to(device))]
-            loss, norm = train_step(model, opt, micro, 1.0, autocast, [schedule[step]])
+            x, y = x.to(device), y.to(device)
+            if step < args.guide:
+                # answer-only training stalls on the four sinks, which counting alone finds
+                opt.zero_grad(set_to_none=True)
+                with autocast:
+                    loss = loss_fn(model, x, y, schedule[step]) + source_loss(model, x)
+                loss.backward()
+                norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
+            else:
+                loss, norm = train_step(model, opt, [(x, y)], 1.0, autocast, [schedule[step]])
             step += 1
             if deadline is not None:
                 sync(device)
@@ -189,6 +222,7 @@ def main():
     tr.add_argument("--hops", default="1-8")
     tr.add_argument("--edges", type=int, default=EDGES)
     tr.add_argument("--wd", type=float, default=0.1)
+    tr.add_argument("--guide", type=int, default=0)
     tr.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     tr.add_argument("--eval-every", type=int, default=500)
     tr.add_argument("--ckpt-every", type=int, default=500)
