@@ -5,7 +5,14 @@ import pytest
 import torch
 
 from schleife.model import build
-from schleife.pointer import V, batch, predict, score
+from schleife.pointer import (
+    V,
+    batch,
+    pointer_optimizer,
+    predict,
+    score,
+    source_loss,
+)
 from schleife.train import make_optimizer, train_step
 
 
@@ -81,3 +88,29 @@ def test_too_few_edges():
     for n, k in ((7, 1), (9, 1), (21, 4)):
         with pytest.raises(ValueError):
             batch(rng, 2, k, k, n)
+
+
+def test_residual_scale():
+    torch.manual_seed(17)
+    model = tiny()
+    initial = {name: p.detach().clone() for name, p in model.named_parameters()}
+    opt = pointer_optimizer(model, 1e-3, 0.1, 0.1)
+    groups = {p: group for group in opt.param_groups for p in group["params"]}
+    assert len(groups) == sum(1 for _ in model.parameters())
+    for name, p in model.named_parameters():
+        scaled = name.endswith(("attn.out.weight", "mlp.down.weight"))
+        factor = 0.1 if scaled else 1.0
+        torch.testing.assert_close(p, initial[name] * factor)
+        assert groups[p].get("lr_scale", 1.0) == factor
+        assert groups[p]["lr"] == 1e-3 * factor
+        if scaled:
+            assert groups[p]["weight_decay"] == 0.1
+
+
+def test_source_loss():
+    model = tiny()
+    x, _ = batch(torch.Generator().manual_seed(17), 4, 1, 2, 20)
+    loss = source_loss(model, x)
+    loss.backward()
+    assert torch.isfinite(loss)
+    assert model.blocks[0].attn.qkv.weight.grad.norm() > 0

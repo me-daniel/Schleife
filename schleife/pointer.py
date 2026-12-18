@@ -112,13 +112,34 @@ def evaluate(args):
     (out / "pointer.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
+@torch.no_grad()
+def pointer_optimizer(model, lr, wd, residual_scale):
+    """Scale both the initial residual projections and their AdamW step size."""
+    if not 0 < residual_scale <= 1:
+        raise ValueError("residual scale must be in (0, 1]")
+    opt = make_optimizer(model, lr, wd)
+    if residual_scale != 1:
+        outputs = [
+            proj.weight for block in model.blocks for proj in (block.attn.out, block.mlp.down)
+        ]
+        for weight in outputs:
+            weight.mul_(residual_scale)
+        scaled = set(outputs)
+        decay = opt.param_groups[0]
+        decay["params"] = [p for p in decay["params"] if p not in scaled]
+        opt.add_param_group(
+            dict(params=outputs, weight_decay=wd, lr=lr * residual_scale, lr_scale=residual_scale)
+        )
+    return opt
+
+
 def train(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     device = pick_device(args.device)
     torch.manual_seed(args.seed)
     model = build(args.model, vocab=V, ctx=256).to(device)
-    opt = make_optimizer(model, args.lr, args.wd)
+    opt = pointer_optimizer(model, args.lr, args.wd, args.residual_scale)
     rng = torch.Generator().manual_seed(args.seed)
     lo, _, hi = args.hops.partition("-")
     hops = int(lo), int(hi or lo)
@@ -137,6 +158,11 @@ def train(args):
         step = state["step"]
         print(f"resumed at step {step}")
     else:
+        if args.init_from:
+            # Load after residual scaling so trained projections are not scaled twice.
+            state = torch.load(Path(args.init_from) / "ckpt.pt", map_location="cpu")
+            model.load_state_dict(state["model"])
+            del state
         run = {"args": vars(args), "config": asdict(model.cfg), "params": model.n_params()}
         run |= {"device": str(device), "torch": torch.__version__}
         (out / "run.json").write_text(json.dumps(run, indent=2) + "\n")
@@ -156,7 +182,7 @@ def train(args):
         while step < args.steps:
             lr = lr_at(step, args.steps, args.lr, args.min_lr, args.warmup)
             for g in opt.param_groups:
-                g["lr"] = lr
+                g["lr"] = lr * g.get("lr_scale", 1.0)
             x, y = batch(rng, args.batch, *hops, args.edges)
             x, y = x.to(device), y.to(device)
             if step < args.guide:
@@ -223,11 +249,18 @@ def main():
     tr.add_argument("--edges", type=int, default=EDGES)
     tr.add_argument("--wd", type=float, default=0.1)
     tr.add_argument("--guide", type=int, default=0)
+    tr.add_argument(
+        "--residual-scale",
+        type=float,
+        default=1.0,
+        help="multiply initialization and learning rate of attention and MLP output weights",
+    )
     tr.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     tr.add_argument("--eval-every", type=int, default=500)
     tr.add_argument("--ckpt-every", type=int, default=500)
     tr.add_argument("--log-every", type=int, default=10)
     tr.add_argument("--out", required=True)
+    tr.add_argument("--init-from", help="start a fresh run with weights from this run directory")
     tr.add_argument("--minutes", type=float)
     ev = sub.add_parser("eval")
     ev.add_argument("run")
