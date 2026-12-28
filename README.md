@@ -15,7 +15,7 @@ Looped vs deep is the price of sharing weights at the same compute. Looped vs sh
 
 Everything else is the same (apart from thin's width): width 384, 6 heads, SwiGLU, RoPE, RMSNorm, tied embeddings, context 256, a 4096-token BPE trained on TinyStories, AdamW. Runs with the same seed see the same batches in the same order.
 
-Status: Stages 1 to 5 done (results below). The seed-17 looped and deep models are on Hugging Face as [Schleife-Looped-Preview](https://huggingface.co/Me-Daniel/Schleife-Looped-Preview) and [Schleife-Deep-Preview](https://huggingface.co/Me-Daniel/Schleife-Deep-Preview).
+Status: Stages 1 to 5 done (results below). Arm H of Stage 4 (seed 17), the looped model that works at any number of passes, is on Hugging Face as [Schleife-Preview](https://huggingface.co/Me-Daniel/Schleife-Preview).
 
 ## Learning rate
 
@@ -236,9 +236,10 @@ A run resumes from `runs/<name>/ckpt.pt` if it exists. Logs go to `runs/<name>/l
 ## Sample
 
 ```sh
-uv run python -m schleife.sample Me-Daniel/Schleife-Looped-Preview --prompt "Once upon a time"
+uv run python -m schleife.sample Me-Daniel/Schleife-Preview --passes 8 --prompt "Once upon a time"
 uv run python -m schleife.sample runs/looped-s17 --passes 4   # a local run, with a fourth pass
 uv run python scripts/export_hf.py runs/looped-s17 out/looped # config.json, model.safetensors, tokenizer.json
+uv run --with matplotlib python scripts/fig_passes.py passes.svg  # test loss against passes, Stage 1 loop and arm H
 ```
 
 ## Evaluate
