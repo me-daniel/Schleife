@@ -2,6 +2,8 @@
 
 Small transformers trained from scratch to see what you get from running the same blocks more than once.
 
+![Schleife Preview: 4 stored blocks run in a loop, with the number of passes chosen at run time](docs/hero.svg)
+
 A looped model stores 4 transformer blocks and runs them 3 times (ABCD ABCD ABCD), so it applies 12 blocks per token with a third of the block weights. Compared against:
 
 | model   | blocks stored | blocks applied | params |
@@ -58,6 +60,8 @@ The looped model was trained with 3 passes. Run with a different number at test 
 | 8      | 2.1644  | 2.1696  | 2.1610  | 6.44            |
 
 A fourth pass already makes it worse. Trained this way, the loop is a fixed-depth network that happens to reuse its weights; it cannot spend more compute for a better answer. Whether training with a varying number of passes changes that is Stage 2.
+
+![Test loss against passes: the Stage 1 loop breaks away from 3 passes, arm H of Stage 4 stays flat](docs/passes.svg)
 
 ## Stage 2: a varying number of passes
 
@@ -239,7 +243,7 @@ A run resumes from `runs/<name>/ckpt.pt` if it exists. Logs go to `runs/<name>/l
 uv run python -m schleife.sample Me-Daniel/Schleife-Preview --passes 8 --prompt "Once upon a time"
 uv run python -m schleife.sample runs/looped-s17 --passes 4   # a local run, with a fourth pass
 uv run python scripts/export_hf.py runs/looped-s17 out/looped # config.json, model.safetensors, tokenizer.json
-uv run --with matplotlib python scripts/fig_passes.py passes.svg  # test loss against passes, Stage 1 loop and arm H
+uv run --with matplotlib python scripts/fig_passes.py docs/passes.svg  # test loss against passes, Stage 1 loop and arm H
 ```
 
 ## Evaluate

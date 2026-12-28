@@ -1,6 +1,6 @@
 """Test loss against passes for the Stage 1 loop (A), arm H and deep, as an SVG.
 
-uv run --with matplotlib python scripts/fig_passes.py passes.svg
+uv run --with matplotlib python scripts/fig_passes.py docs/passes.svg
 """
 
 import json
@@ -10,6 +10,8 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("svg")
+matplotlib.rcParams["font.family"] = ["Helvetica Neue", "Helvetica", "Arial", "sans-serif"]
+matplotlib.rcParams["svg.fonttype"] = "none"
 import matplotlib.pyplot as plt  # noqa: E402
 
 PASSES = [1, 2, 3, 4, 5, 6, 8]
@@ -55,6 +57,6 @@ ax.set_xlabel("passes through the 4 shared blocks at test time")
 ax.set_ylabel("test loss, nats per token")
 ax.set_title("Same 8.65M weights, run 1 to 8 times (3 seeds each)", fontsize=10)
 ax.spines[["top", "right"]].set_visible(False)
-ax.legend(frameon=False, fontsize=8, loc="center right", bbox_to_anchor=(1, 0.62))
+ax.legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(0.22, 0.86))
 fig.tight_layout()
 fig.savefig(sys.argv[1])
