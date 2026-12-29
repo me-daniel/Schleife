@@ -67,8 +67,8 @@ A fourth pass already makes it worse. Trained this way, the loop is a fixed-dept
 
 Two changes to the looped model, crossed, three seeds each, with the same data, budget and learning rate as Stage 1 (`scripts/stage2.sh`):
 
-- **Sampled passes.** Each micro-batch runs between 1 and 5 passes. The counts are balanced so their mean is exactly 3, which keeps training compute equal to the fixed-3 run.
-- **Input injection.** Before every pass after the first, an adapter mixes the state with the token embeddings, `h = W [rms(h); rms(e)]`. W starts as `[I, 0]`, so the model starts out as the plain loop. The SwiGLU hidden size drops from 1024 to 960 to pay for W, so the parameter count (8,654,208) and the FLOPs per pass stay the same.
+1. Sampled passes: each micro-batch runs between 1 and 5 passes. The counts are balanced so their mean is exactly 3, which keeps training compute equal to the fixed-3 run.
+2. Input injection: before every pass after the first, an adapter mixes the state with the token embeddings, `h = W [rms(h); rms(e)]`. W starts as `[I, 0]`, so the model starts out as the plain loop. The SwiGLU hidden size drops from 1024 to 960 to pay for W, so the parameter count (8,654,208) and the FLOPs per pass stay the same.
 
 | arm | passes in training | injection |
 |-----|--------------------|-----------|
@@ -114,15 +114,15 @@ Does the way a loop is trained change what happens to rounding error as it goes 
 
 Each checkpoint is measured three ways, at every pass count from 1 to 8:
 
-- **Rounded throughout:** the mean KL divergence from the full-precision predictions, per token.
-- **One rounded pass:** only pass 1, 2 or 6 uses the rounded weights, then the model goes back to full precision. How fast the difference in the state dies out shows whether the loop damps an error or keeps it. The state is RMS-normalised before comparing, because that is all the readout and every block see.
-- **Per block:** the error after each block is split exactly into the block's own rounding, measured on the clean input, and the incoming error pushed through the rounded block.
+1. Rounded throughout: the mean KL divergence from the full-precision predictions, per token.
+2. One rounded pass: only pass 1, 2 or 6 uses the rounded weights, then the model goes back to full precision. How fast the difference in the state dies out shows whether the loop damps an error or keeps it. The state is RMS-normalised before comparing, because that is all the readout and every block see.
+3. Per block: the error after each block is split exactly into the block's own rounding, measured on the clean input, and the incoming error pushed through the rounded block.
 
 Before looking at test, I fixed three comparisons, each within a seed: B against A and D against C, plus D against B for the second.
 
-- **P1:** KL at 3 passes.
-- **P2:** how much KL grows from 3 to 8 passes.
-- **P3:** how much of a one-pass error at pass 2 survives pass 3.
+- P1: KL at 3 passes.
+- P2: how much KL grows from 3 to 8 passes.
+- P3: how much of a one-pass error at pass 2 survives pass 3.
 
 An effect counts only if all three seeds agree in sign and each seed's 95% story-bootstrap interval excludes zero. The numbers below come from 2,000 test stories (451k tokens) drawn at random, the same stories for every model. The pipeline was checked on 500 dev stories first.
 
@@ -169,9 +169,9 @@ At the trained depth, looping does not multiply the rounding error. A, which run
 
 Stage 3 left two questions about D's adapter, `h = W [rms(h); rms(e)]`. Its rounding is poor because the identity it starts from sits inside W. And it is not clear which part of it damps the loop. Three new arms, all trained like D (1 to 5 passes, three seeds, same data, budget and learning rate), each start from W = 0 (`scripts/stage4.sh`):
 
-- **E** adds the adapter to the state: `h + W [rms(h); rms(e)]`. It starts as the plain loop.
-- **F** adds it to the normalised state: `rms(h) + W [rms(h); rms(e)]`. It starts as the plain loop with the state renormalised between passes.
-- **G** is F with a learned per-channel gain on `rms(h)`. The gain is a norm weight, so it stays in full precision when the rest is rounded, and it adds 384 parameters (0.004%).
+- E adds the adapter to the state: `h + W [rms(h); rms(e)]`. It starts as the plain loop.
+- F adds it to the normalised state: `rms(h) + W [rms(h); rms(e)]`. It starts as the plain loop with the state renormalised between passes.
+- G is F with a learned per-channel gain on `rms(h)`. The gain is a norm weight, so it stays in full precision when the rest is rounded, and it adds 384 parameters (0.004%).
 
 Test nats per token (all 21,990 stories, mean of the three seeds), and the Stage 3 measures on the same 2,000 stories:
 
@@ -199,9 +199,9 @@ Stages 1 to 4 measure loss on stories, where depth helps a little everywhere. St
 
 Trained on the answer alone, every model stays at 25%. The four ends are easy to find by counting (each appears three times), and the gradient never gets past that. Three changes make the task learnable, and every arm gets all three (`scripts/stage5.sh`):
 
-- for the first few hundred steps, an extra loss teaches the heads of block one to look from each `b` back to its `a`, and from `=` back to s (`--guide`). It says nothing about which edge matches the query.
-- the attention and MLP output weights start 10 times smaller and learn at a tenth of the rate (`--residual-scale 0.1`). Without this no model learns even one hop.
-- a curriculum: 8 edges with one hop, then 20 edges with 1 to 2, 36 with 1 to 4, and 68 with 1 to 4, each stage starting from the last (`--init-from`).
+1. For the first few hundred steps, an extra loss teaches the heads of block one to look from each `b` back to its `a`, and from `=` back to s (`--guide`). It says nothing about which edge matches the query.
+2. The attention and MLP output weights start 10 times smaller and learn at a tenth of the rate (`--residual-scale 0.1`). Without this no model learns even one hop.
+3. A curriculum: 8 edges with one hop, then 20 edges with 1 to 2, 36 with 1 to 4, and 68 with 1 to 4, each stage starting from the last (`--init-from`).
 
 The looped model trains at 3 passes on the first two stages and at 5 to 9 (drawn per batch) on the last two. Accuracy on fresh prompts with 68 edges, 256 per cell, seeds 17 and 29 for looped and 17 for deep. Seed 29 and deep followed the script's path; seed 17 took a detour through a fixed 5 passes before the same last stage.
 
